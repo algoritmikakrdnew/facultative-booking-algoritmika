@@ -4,7 +4,7 @@ Node.js-сервер для сайта факультативов и будущ�
 
 ## Требования
 
-Node.js 22.13+ (встроенный `node:sqlite`). Для локального запуска скопируйте `.env.example` в `.env`, задайте `CURATOR_PASSWORD` и `TEACHER_PASSWORD`, затем:
+Node.js 24+ (встроенный `node:sqlite`). Для локального запуска скопируйте `.env.example` в `.env`, задайте `CURATOR_PASSWORD` и `TEACHER_PASSWORD`, затем:
 
 ```powershell
 node --env-file=.env server.mjs
