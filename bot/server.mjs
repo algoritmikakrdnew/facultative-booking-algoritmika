@@ -429,8 +429,8 @@ const server = createServer(async (req, res) => {
       return json(res, 201, {
         requestId: id,
         links: {
-          telegram: process.env.BOTHELP_TELEGRAM_LINK || `https://t.me/${telegramBot}`,
-          max: process.env.BOTHELP_MAX_LINK || `https://max.ru/${maxBot}`,
+          telegram: process.env.BOTHELP_TELEGRAM_LINK || `https://t.me/${telegramBot}?start=c1795815949069-ds`,
+          max: process.env.BOTHELP_MAX_LINK || `https://max.ru/${maxBot}?start=c1795816151286-ds`,
         },
       });
     }
