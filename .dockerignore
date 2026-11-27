@@ -1,0 +1,9 @@
+.git
+.env
+**/.env
+**/*.sqlite
+**/*.sqlite-shm
+**/*.sqlite-wal
+**/*.log
+**/node_modules
+bot/cloudflared*

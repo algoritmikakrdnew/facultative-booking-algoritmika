@@ -1,0 +1,8 @@
+/.env
+**/.env
+bot/.env
+bot/bot.sqlite
+bot/bot.sqlite-shm
+bot/bot.sqlite-wal
+bot/cloudflared-*.log
+/data/

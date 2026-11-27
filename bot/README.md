@@ -1,0 +1,41 @@
+# Сервер Алгоритмики
+
+Node.js-сервер для сайта факультативов и будущей интеграции Telegram/MAX.
+
+## Требования
+
+Node.js 22.13+ (встроенный `node:sqlite`). Для локального запуска скопируйте `.env.example` в `.env`, задайте `CURATOR_PASSWORD` и `TEACHER_PASSWORD`, затем:
+
+```powershell
+node --env-file=.env server.mjs
+```
+
+Откройте `http://localhost:8080`. Страница записи доступна по `/`, состояние сервера — `GET /health`.
+
+## API сайта
+
+- `GET /api/schedule` — общее расписание;
+- `POST /api/schedule` / `DELETE /api/schedule` — изменения куратора;
+- `GET /api/availability` — количество записей на слот без персональных данных;
+- `POST /api/booking-requests` — сохранить запись; сервер проверяет общий лимит 10 детей на площадку, дату и время;
+- `GET /api/bookings` — список записей для авторизованных кабинетов;
+- `GET/POST /api/teachers` — общий список преподавателей;
+- `POST /api/auth` — проверка пароля куратора или преподавателя.
+
+Расписание, записи и преподаватели хранятся в SQLite. Страница не использует локальное хранилище браузера для общих данных.
+
+## Боты
+
+Подписка на Telegram или MAX необязательна и не влияет на оформление записи. Ссылки можно задать через `BOTHELP_TELEGRAM_LINK` и `BOTHELP_MAX_LINK`; если их не заполнить, используются прямые ссылки Telegram и MAX.
+
+Токены Bot API, ключи amoCRM и пароли указываются только в `.env` или переменных окружения хостинга. Не добавляйте `.env` и файлы SQLite в Git.
+
+## Docker
+
+Из корня репозитория:
+
+```bash
+docker compose up --build -d
+```
+
+`docker-compose.yml` использует постоянный Docker-том для базы. Перед запуском укажите `SITE_DOMAIN`, `CURATOR_PASSWORD` и `TEACHER_PASSWORD` в `bot/.env`.

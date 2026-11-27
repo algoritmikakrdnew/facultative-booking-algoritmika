@@ -1,0 +1,36 @@
+services:
+  booking:
+    build:
+      context: .
+      dockerfile: bot/Dockerfile
+    env_file:
+      - bot/.env
+    environment:
+      PORT: "8080"
+      DATABASE_FILE: /data/bot.sqlite
+    volumes:
+      - booking-data:/data
+    restart: unless-stopped
+    expose:
+      - "8080"
+
+  https:
+    image: caddy:2-alpine
+    env_file:
+      - bot/.env
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - booking
+    restart: unless-stopped
+
+volumes:
+  booking-data:
+  caddy-data:
+  caddy-config:
