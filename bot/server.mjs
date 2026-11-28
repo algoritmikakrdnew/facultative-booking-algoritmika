@@ -416,8 +416,8 @@ const server = createServer(async (req, res) => {
 
     if (req.method === 'GET' && path === '/api/bookings') {
       if (!needsRole(req, res, ['curator', 'teacher'])) return;
-      const rows = db.prepare("SELECT id, booking_json, created_at FROM booking_requests WHERE status='confirmed' ORDER BY date, time").all();
-      return json(res, 200, rows.map(row => ({ ...JSON.parse(row.booking_json), id: row.id, createdAt: row.created_at })));
+      const rows = db.prepare("SELECT b.id, b.booking_json, b.created_at, s.elective AS scheduled_elective, s.teacher AS scheduled_teacher FROM booking_requests b LEFT JOIN schedule_slots s ON s.location_index=b.location_index AND s.age_group=b.age_group AND s.date=b.date AND s.time=b.time WHERE b.status='confirmed' ORDER BY b.date, b.time").all();
+      return json(res, 200, rows.map(row => { const booking=JSON.parse(row.booking_json); return { ...booking, elective:booking.elective||row.scheduled_elective||'', teacher:booking.teacher||row.scheduled_teacher||'', id:row.id, createdAt:row.created_at }; }));
     }
 
     if (req.method === 'POST' && path === '/api/bookings') {
@@ -427,7 +427,6 @@ const server = createServer(async (req, res) => {
       if (validationError) return json(res, 400, { error: validationError });
       const slot = db.prepare('SELECT elective, teacher FROM schedule_slots WHERE location_index=? AND age_group=? AND date=? AND time=?')
         .get(Number(body.loc), body.age, body.date, body.time);
-      if (!slot) return json(res, 409, { error: 'Слот не найден в расписании.' });
       const createdAt = new Date().toISOString();
       db.prepare("UPDATE booking_requests SET status='expired' WHERE status='pending' AND expires_at<=?").run(createdAt);
       if (phoneAlreadyBooked(body, createdAt)) return json(res, 409, { error: 'Этот номер телефона уже записан на выбранное время.' });
@@ -439,7 +438,7 @@ const server = createServer(async (req, res) => {
         .get(Number(body.loc), body.date, body.time).capacity;
       if (occupied >= capacity) return json(res, 409, { error: 'На выбранное время свободных мест больше нет.' });
       const id = randomUUID(), tokenHash = bookingTokenHash(`curator_${randomBytes(18).toString('base64url')}`);
-      const booking = { loc:Number(body.loc), age:body.age, date:body.date, time:body.time, elective:slot.elective, teacher:slot.teacher,
+      const booking = { loc:Number(body.loc), age:body.age, date:body.date, time:body.time, elective:slot?.elective||'', teacher:slot?.teacher||'',
         parent:body.parent.trim(), child:body.child.trim(), phone:body.phone };
       db.prepare(`INSERT INTO booking_requests
         (id, token_hash, status, location_index, age_group, date, time, booking_json, created_at, expires_at, confirmed_at)
