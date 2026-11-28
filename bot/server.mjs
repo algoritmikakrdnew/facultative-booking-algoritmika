@@ -141,6 +141,14 @@ function validateBooking(body) {
   return null;
 }
 
+function phoneAlreadyBooked(body, now) {
+  const rows = db.prepare(`SELECT booking_json FROM booking_requests
+    WHERE location_index=? AND date=? AND time=?
+      AND (status='confirmed' OR (status='pending' AND expires_at>?))`)
+    .all(Number(body.loc), body.date, body.time, now);
+  return rows.some(row => JSON.parse(row.booking_json).phone === body.phone);
+}
+
 function stationPrompt() {
   return `Выберите площадку, отправив её номер:\n${STATIONS.map((site, i) => `${i + 1}. ${site.name}`).join('\n')}`;
 }
@@ -408,8 +416,44 @@ const server = createServer(async (req, res) => {
 
     if (req.method === 'GET' && path === '/api/bookings') {
       if (!needsRole(req, res, ['curator', 'teacher'])) return;
-      const rows = db.prepare("SELECT booking_json, created_at FROM booking_requests WHERE status='confirmed' ORDER BY date, time").all();
-      return json(res, 200, rows.map(row => ({ ...JSON.parse(row.booking_json), createdAt: row.created_at })));
+      const rows = db.prepare("SELECT id, booking_json, created_at FROM booking_requests WHERE status='confirmed' ORDER BY date, time").all();
+      return json(res, 200, rows.map(row => ({ ...JSON.parse(row.booking_json), id: row.id, createdAt: row.created_at })));
+    }
+
+    if (req.method === 'POST' && path === '/api/bookings') {
+      if (!needsRole(req, res, ['curator'])) return;
+      const body = await readBody(req);
+      const validationError = validateBooking(body);
+      if (validationError) return json(res, 400, { error: validationError });
+      const slot = db.prepare('SELECT elective, teacher FROM schedule_slots WHERE location_index=? AND age_group=? AND date=? AND time=?')
+        .get(Number(body.loc), body.age, body.date, body.time);
+      if (!slot) return json(res, 409, { error: 'Слот не найден в расписании.' });
+      const createdAt = new Date().toISOString();
+      db.prepare("UPDATE booking_requests SET status='expired' WHERE status='pending' AND expires_at<=?").run(createdAt);
+      if (phoneAlreadyBooked(body, createdAt)) return json(res, 409, { error: 'Этот номер телефона уже записан на выбранное время.' });
+      const occupied = db.prepare(`SELECT COUNT(*) AS count FROM booking_requests
+        WHERE location_index=? AND date=? AND time=?
+          AND (status='confirmed' OR (status='pending' AND expires_at>?))`)
+        .get(Number(body.loc), body.date, body.time, createdAt).count;
+      const capacity = db.prepare('SELECT COALESCE(MAX(capacity),10) AS capacity FROM schedule_slots WHERE location_index=? AND date=? AND time=?')
+        .get(Number(body.loc), body.date, body.time).capacity;
+      if (occupied >= capacity) return json(res, 409, { error: 'На выбранное время свободных мест больше нет.' });
+      const id = randomUUID(), tokenHash = bookingTokenHash(`curator_${randomBytes(18).toString('base64url')}`);
+      const booking = { loc:Number(body.loc), age:body.age, date:body.date, time:body.time, elective:slot.elective, teacher:slot.teacher,
+        parent:body.parent.trim(), child:body.child.trim(), phone:body.phone };
+      db.prepare(`INSERT INTO booking_requests
+        (id, token_hash, status, location_index, age_group, date, time, booking_json, created_at, expires_at, confirmed_at)
+        VALUES (?, ?, 'confirmed', ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(id, tokenHash, booking.loc, booking.age, booking.date, booking.time, JSON.stringify(booking), createdAt, createdAt, createdAt);
+      return json(res, 201, { ...booking, id, createdAt });
+    }
+
+    if (req.method === 'DELETE' && /^\/api\/bookings\/[0-9a-f-]+$/i.test(path)) {
+      if (!needsRole(req, res, ['curator'])) return;
+      const id = path.split('/').at(-1);
+      const result = db.prepare("DELETE FROM booking_requests WHERE id=? AND status='confirmed'").run(id);
+      if (!result.changes) return json(res, 404, { error: 'booking_not_found' });
+      return json(res, 200, { deleted: true });
     }
 
     if (req.method === 'POST' && path === '/api/booking-requests') {
@@ -423,11 +467,7 @@ const server = createServer(async (req, res) => {
       const createdAt = now.toISOString();
       const expiresAt = new Date(now.getTime() + 15 * 60 * 1000).toISOString();
       db.prepare("UPDATE booking_requests SET status = 'expired' WHERE status = 'pending' AND expires_at <= ?").run(createdAt);
-      const sameSlotRequests = db.prepare(`SELECT booking_json FROM booking_requests
-        WHERE location_index=? AND date=? AND time=?
-          AND (status='confirmed' OR (status='pending' AND expires_at>?))`)
-        .all(Number(body.loc), body.date, body.time, createdAt);
-      if (sameSlotRequests.some(row => JSON.parse(row.booking_json).phone === body.phone)) {
+      if (phoneAlreadyBooked(body, createdAt)) {
         return json(res, 409, { error: 'Этот номер телефона уже записан на выбранное время.' });
       }
       const occupied = db.prepare(`SELECT COUNT(*) AS count FROM booking_requests
