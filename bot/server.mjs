@@ -33,7 +33,7 @@ db.exec(`
   );
   CREATE TABLE IF NOT EXISTS schedule_slots (
     location_index INTEGER NOT NULL, age_group TEXT NOT NULL, date TEXT NOT NULL, time TEXT NOT NULL,
-    elective TEXT NOT NULL DEFAULT '', teacher TEXT NOT NULL DEFAULT '',
+    elective TEXT NOT NULL DEFAULT '', teacher TEXT NOT NULL DEFAULT '', capacity INTEGER NOT NULL DEFAULT 10,
     PRIMARY KEY (location_index, age_group, date, time)
   );
   CREATE TABLE IF NOT EXISTS teachers (name TEXT PRIMARY KEY);
@@ -42,6 +42,7 @@ db.exec(`
     scope_id TEXT NOT NULL, updated_at TEXT NOT NULL
   );
 `);
+try { db.exec('ALTER TABLE schedule_slots ADD COLUMN capacity INTEGER NOT NULL DEFAULT 10'); } catch (error) { if (!String(error.message).includes('duplicate column')) throw error; }
 
 const PORT = Number(process.env.PORT || 8080);
 const siteByCode = new Map(STATIONS.map((site, index) => [site.code, { ...site, index: index + 1 }]));
@@ -335,7 +336,7 @@ const server = createServer(async (req, res) => {
     }
 
     if (req.method === 'GET' && path === '/api/schedule') {
-      const rows = db.prepare('SELECT location_index AS loc, age_group AS age, date, time, elective, teacher FROM schedule_slots ORDER BY date, time, location_index, age_group').all();
+      const rows = db.prepare('SELECT location_index AS loc, age_group AS age, date, time, elective, teacher, capacity FROM schedule_slots ORDER BY date, time, location_index, age_group').all();
       return json(res, 200, rows);
     }
 
@@ -343,7 +344,7 @@ const server = createServer(async (req, res) => {
       if (!needsRole(req, res, ['curator'])) return;
       const body = await readBody(req);
       if (!Array.isArray(body.slots) || body.slots.length > 500) return json(res, 400, { error: 'invalid_slots' });
-      const saveSlot = db.prepare('INSERT INTO schedule_slots (location_index, age_group, date, time, elective, teacher) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(location_index, age_group, date, time) DO UPDATE SET elective=excluded.elective, teacher=excluded.teacher');
+      const saveSlot = db.prepare('INSERT INTO schedule_slots (location_index, age_group, date, time, elective, teacher, capacity) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(location_index, age_group, date, time) DO UPDATE SET elective=excluded.elective, teacher=excluded.teacher');
       for (const slot of body.slots) {
         const loc = Number(slot.loc);
         if (!Number.isInteger(loc) || loc < 0 || loc >= STATIONS.length + 1 ||
@@ -352,10 +353,24 @@ const server = createServer(async (req, res) => {
             !/^(?:[01]\d|2[0-3]):00$/.test(slot.time || '')) {
           return json(res, 400, { error: 'invalid_slot' });
         }
+        const inheritedCapacity = db.prepare('SELECT MAX(capacity) AS capacity FROM schedule_slots WHERE location_index=? AND date=? AND time=?').get(loc, slot.date, slot.time).capacity || 10;
         saveSlot.run(loc, slot.age, slot.date, slot.time,
-          String(slot.elective || '').slice(0, 100), String(slot.teacher || '').slice(0, 100));
+          String(slot.elective || '').slice(0, 100), String(slot.teacher || '').slice(0, 100), inheritedCapacity);
       }
       return json(res, 200, { saved: body.slots.length });
+    }
+
+    if (req.method === 'PATCH' && path === '/api/schedule/capacity') {
+      if (!needsRole(req, res, ['curator'])) return;
+      const body = await readBody(req);
+      const loc = Number(body.loc), capacity = Number(body.capacity);
+      if (!Number.isInteger(loc) || !/^\d{4}-\d{2}-\d{2}$/.test(body.date || '') || !/^(?:[01]\d|2[0-3]):00$/.test(body.time || '') || !Number.isInteger(capacity) || capacity < 1 || capacity > 100) return json(res, 400, { error: 'invalid_capacity' });
+      const exists = db.prepare('SELECT COUNT(*) AS count FROM schedule_slots WHERE location_index=? AND date=? AND time=?').get(loc, body.date, body.time).count;
+      if (!exists) return json(res, 404, { error: 'session_not_found' });
+      const occupied = db.prepare("SELECT COUNT(*) AS count FROM booking_requests WHERE location_index=? AND date=? AND time=? AND (status='confirmed' OR (status='pending' AND expires_at>?))").get(loc, body.date, body.time, new Date().toISOString()).count;
+      if (capacity < occupied) return json(res, 409, { error: 'capacity_below_bookings', occupied });
+      db.prepare('UPDATE schedule_slots SET capacity=? WHERE location_index=? AND date=? AND time=?').run(capacity, loc, body.date, body.time);
+      return json(res, 200, { saved: true, capacity, occupied });
     }
 
     if (req.method === 'DELETE' && path === '/api/schedule') {
@@ -385,14 +400,14 @@ const server = createServer(async (req, res) => {
     }
 
     if (req.method === 'GET' && path === '/api/availability') {
-      const rows = db.prepare("SELECT location_index AS loc, date, time, COUNT(*) AS count FROM booking_requests WHERE status='confirmed' OR (status='pending' AND expires_at > ?) GROUP BY location_index, date, time").all(new Date().toISOString());
+      const rows = db.prepare("SELECT s.location_index AS loc, s.date, s.time, s.capacity, COUNT(b.id) AS count FROM (SELECT location_index, date, time, MAX(capacity) AS capacity FROM schedule_slots GROUP BY location_index, date, time) s LEFT JOIN booking_requests b ON b.location_index=s.location_index AND b.date=s.date AND b.time=s.time AND (b.status='confirmed' OR (b.status='pending' AND b.expires_at > ?)) GROUP BY s.location_index, s.date, s.time, s.capacity").all(new Date().toISOString());
       return json(res, 200, rows);
     }
 
     if (req.method === 'GET' && path === '/api/bookings') {
       if (!needsRole(req, res, ['curator', 'teacher'])) return;
-      const rows = db.prepare("SELECT booking_json FROM booking_requests WHERE status='confirmed' ORDER BY date, time").all();
-      return json(res, 200, rows.map(row => JSON.parse(row.booking_json)));
+      const rows = db.prepare("SELECT booking_json, created_at FROM booking_requests WHERE status='confirmed' ORDER BY date, time").all();
+      return json(res, 200, rows.map(row => ({ ...JSON.parse(row.booking_json), createdAt: row.created_at })));
     }
 
     if (req.method === 'POST' && path === '/api/booking-requests') {
@@ -410,7 +425,8 @@ const server = createServer(async (req, res) => {
         WHERE location_index = ? AND date = ? AND time = ?
           AND (status = 'confirmed' OR (status = 'pending' AND expires_at > ?))`)
         .get(Number(body.loc), body.date, body.time, createdAt).count;
-      if (occupied >= 10) return json(res, 409, { error: 'На выбранное время свободных мест больше нет.' });
+      const capacity = db.prepare('SELECT COALESCE(MAX(capacity),10) AS capacity FROM schedule_slots WHERE location_index=? AND date=? AND time=?').get(Number(body.loc), body.date, body.time).capacity;
+      if (occupied >= capacity) return json(res, 409, { error: 'На выбранное время свободных мест больше нет.' });
 
       const id = randomUUID();
       const payload = `book_${randomBytes(18).toString('base64url')}`;
@@ -424,8 +440,6 @@ const server = createServer(async (req, res) => {
         (id, token_hash, status, location_index, age_group, date, time, booking_json, created_at, expires_at, confirmed_at)
         VALUES (?, ?, 'confirmed', ?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(id, tokenHash, booking.loc, booking.age, booking.date, booking.time, JSON.stringify(booking), createdAt, expiresAt, createdAt);
-      const telegramBot = process.env.TELEGRAM_BOT_USERNAME || 'algoritmikanew_bot';
-      const maxBot = process.env.MAX_BOT_USERNAME || 'id143534518900_bot';
       return json(res, 201, {
         requestId: id,
         links: {
