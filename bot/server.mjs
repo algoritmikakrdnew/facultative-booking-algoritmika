@@ -373,17 +373,19 @@ const server = createServer(async (req, res) => {
       return json(res, 200, { saved: true, capacity, occupied });
     }
 
-    if (req.method === 'DELETE' && path === '/api/schedule') {
+    if (req.method === 'DELETE' && path === '/api/schedule/slot') {
       if (!needsRole(req, res, ['curator'])) return;
       const query = new URL(req.url, 'http://localhost').searchParams;
       const loc = Number(query.get('loc'));
       const age = query.get('age');
       const date = query.get('date');
-      if (!Number.isInteger(loc) || !['under', 'over'].includes(age) || !/^\d{4}-\d{2}-\d{2}$/.test(date || '')) {
-        return json(res, 400, { error: 'invalid_schedule_group' });
+      const time = query.get('time');
+      if (!Number.isInteger(loc) || loc < 0 || loc >= STATIONS.length + 1 || !['under', 'over'].includes(age) ||
+          !/^\d{4}-\d{2}-\d{2}$/.test(date || '') || !/^(?:[01]\d|2[0-3]):00$/.test(time || '')) {
+        return json(res, 400, { error: 'invalid_schedule_slot' });
       }
-      db.prepare('DELETE FROM schedule_slots WHERE location_index=? AND age_group=? AND date=?').run(loc, age, date);
-      return json(res, 200, { deleted: true });
+      const result = db.prepare('DELETE FROM schedule_slots WHERE location_index=? AND age_group=? AND date=? AND time=?').run(loc, age, date, time);
+      return json(res, 200, { deleted: result.changes > 0 });
     }
 
     if (req.method === 'GET' && path === '/api/teachers') {
@@ -421,6 +423,13 @@ const server = createServer(async (req, res) => {
       const createdAt = now.toISOString();
       const expiresAt = new Date(now.getTime() + 15 * 60 * 1000).toISOString();
       db.prepare("UPDATE booking_requests SET status = 'expired' WHERE status = 'pending' AND expires_at <= ?").run(createdAt);
+      const sameSlotRequests = db.prepare(`SELECT booking_json FROM booking_requests
+        WHERE location_index=? AND date=? AND time=?
+          AND (status='confirmed' OR (status='pending' AND expires_at>?))`)
+        .all(Number(body.loc), body.date, body.time, createdAt);
+      if (sameSlotRequests.some(row => JSON.parse(row.booking_json).phone === body.phone)) {
+        return json(res, 409, { error: 'Этот номер телефона уже записан на выбранное время.' });
+      }
       const occupied = db.prepare(`SELECT COUNT(*) AS count FROM booking_requests
         WHERE location_index = ? AND date = ? AND time = ?
           AND (status = 'confirmed' OR (status = 'pending' AND expires_at > ?))`)
