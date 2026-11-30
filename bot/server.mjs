@@ -42,7 +42,160 @@ db.exec(`
     scope_id TEXT NOT NULL, updated_at TEXT NOT NULL
   );
 `);
-try { db.exec('ALTER TABLE schedule_slots ADD COLUMN capacity INTEGER NOT NULL DEFAULT 10'); } catch (error) { if (!String(error.message).includes('duplicate column')) throw error; }
+function addColumn(table, definition) {
+  try { db.exec(`ALTER TABLE ${table} ADD COLUMN ${definition}`); } catch (error) { if (!String(error.message).includes('duplicate column')) throw error; }
+}
+addColumn('schedule_slots', 'capacity INTEGER NOT NULL DEFAULT 10');
+addColumn('teachers', "phone TEXT NOT NULL DEFAULT ''");
+addColumn('teachers', "telegram TEXT NOT NULL DEFAULT ''");
+addColumn('teachers', "note TEXT NOT NULL DEFAULT ''");
+addColumn('schedule_slots', 'duration INTEGER NOT NULL DEFAULT 60');
+
+// Предложения педагогов: одна строка = педагог + площадка + дата + 30-минутная ячейка.
+// status: open — предложено и не распределено; confirmed — вошло в подтверждённое занятие;
+// withdrawn — снято автоматически (педагога подтвердили на другой площадке в это время или он не успеет доехать).
+db.exec(`CREATE TABLE IF NOT EXISTS proposals (
+  teacher TEXT NOT NULL, loc INTEGER NOT NULL, date TEXT NOT NULL, time TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'open', updated_at TEXT NOT NULL,
+  PRIMARY KEY (teacher, loc, date, time)
+)`);
+
+// Справочник площадок. id совпадает с location_index в расписании и записях, поэтому его нельзя менять.
+db.exec(`CREATE TABLE IF NOT EXISTS venues (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, address TEXT NOT NULL DEFAULT '',
+  capacity INTEGER NOT NULL DEFAULT 10, map_2gis TEXT NOT NULL DEFAULT '', map_yandex TEXT NOT NULL DEFAULT '',
+  map_google TEXT NOT NULL DEFAULT '', active INTEGER NOT NULL DEFAULT 1, sort INTEGER NOT NULL DEFAULT 0
+)`);
+const DEFAULT_VENUES = [
+  ['ККБ', 'ул. Байбакова 2/1, Краснодар'],
+  ['Энка', 'ул. Покрышкина 25/а, корпус 2, Краснодар'],
+  ['ЧМР', 'ул. Кубанская 55, офис 13, Краснодар'],
+  ['ЮМР', 'проспект Чекистов, 26/4, Краснодар'],
+  ['Санкт-Петербург', 'проспект Славы, 52к1'],
+  ['Нефтеюганск', 'мкр. 12, д. 63, каб. 311'],
+  ['Онлайн', ''],
+];
+if (!db.prepare('SELECT COUNT(*) AS count FROM venues').get().count) {
+  const seedVenue = db.prepare('INSERT INTO venues (id, name, address, sort) VALUES (?, ?, ?, ?)');
+  DEFAULT_VENUES.forEach(([name, address], index) => seedVenue.run(index, name, address, index));
+}
+const DEFAULT_TEACHERS = ['Тимохин Дмитрий', 'Бобров Александр', 'Цой Андрей', 'Кануков Мурадин', 'Никитенко Вадим', 'Сарян Тигран',
+  'Щербинин Лев', 'Фомина Диана', 'Вершинин Егор', 'Блохина Виктория', 'Никулин Евгений', 'Скоробогатая Сабина', 'Снегур Дмитрий'];
+// Раньше стандартный список был зашит в страницу. Переносим его в базу один раз,
+// чтобы удалённый куратором преподаватель не возвращался после перезапуска сервера.
+db.exec('CREATE TABLE IF NOT EXISTS app_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+if (!db.prepare("SELECT 1 FROM app_meta WHERE key = 'default_teachers_seeded'").get()) {
+  const seedTeacher = db.prepare('INSERT OR IGNORE INTO teachers (name) VALUES (?)');
+  DEFAULT_TEACHERS.forEach(name => seedTeacher.run(name));
+  db.prepare("INSERT INTO app_meta (key, value) VALUES ('default_teachers_seeded', ?)").run(new Date().toISOString());
+}
+
+function venueById(id) {
+  return Number.isInteger(id) ? db.prepare('SELECT * FROM venues WHERE id = ?').get(id) : undefined;
+}
+
+function cleanText(value, max) {
+  return String(value ?? '').trim().slice(0, max);
+}
+
+function cleanUrl(value) {
+  const text = cleanText(value, 500);
+  if (!text) return '';
+  try {
+    const url = new URL(text);
+    return ['http:', 'https:'].includes(url.protocol) ? url.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+function venueJson(row) {
+  return { id: row.id, name: row.name, address: row.address, capacity: row.capacity,
+    map2gis: row.map_2gis, mapYandex: row.map_yandex, mapGoogle: row.map_google, active: !!row.active, sort: row.sort };
+}
+
+function readVenueBody(body) {
+  const name = cleanText(body.name, 80);
+  const address = cleanText(body.address, 200);
+  const capacity = Number(body.capacity);
+  const maps = { map_2gis: cleanUrl(body.map2gis), map_yandex: cleanUrl(body.mapYandex), map_google: cleanUrl(body.mapGoogle) };
+  if (name.length < 2) return { error: 'Укажите название площадки.' };
+  if (!Number.isInteger(capacity) || capacity < 1 || capacity > 100) return { error: 'Вместимость — целое число от 1 до 100.' };
+  if (Object.values(maps).includes(null)) return { error: 'Ссылки на карты должны начинаться с http:// или https://.' };
+  return { name, address, capacity, active: body.active === false ? 0 : 1, ...maps };
+}
+
+// ===== Предложения педагогов и правила расписания =====
+const CELL_MINUTES = 30;
+const TRAVEL_MINUTES = 60; // минимальный перерыв между занятиями педагога на разных площадках — время на дорогу
+const DAY_START = 8 * 60, DAY_END = 22 * 60;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const CELL_RE = /^(?:[01]\d|2[0-3]):[03]0$/;
+const toMin = time => { const [h, m] = time.split(':').map(Number); return h * 60 + m; };
+const fromMin = minutes => `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
+const isOnlineVenue = loc => /онлайн/i.test(venueById(loc)?.name || '');
+const travelBetween = (locA, locB) => (locA === locB || isOnlineVenue(locA) || isOnlineVenue(locB)) ? 0 : TRAVEL_MINUTES;
+
+// Занятия педагога в этот день (несколько возрастных групп в одно время на одной площадке — одно занятие).
+function teacherSessions(teacher, date) {
+  return db.prepare(`SELECT location_index AS loc, time, MAX(duration) AS duration FROM schedule_slots
+    WHERE teacher = ? AND date = ? GROUP BY location_index, time`).all(teacher, date)
+    .map(row => ({ loc: row.loc, start: toMin(row.time), end: toMin(row.time) + row.duration }));
+}
+
+// Можно ли поставить педагога на площадку loc в интервал [start, end)? Возвращает причину отказа или null.
+function teacherConflict(teacher, loc, date, start, end, sessions = teacherSessions(teacher, date)) {
+  for (const s of sessions) {
+    if (s.loc === loc && s.start === start) continue; // то же занятие (другая возрастная группа)
+    const gap = travelBetween(loc, s.loc);
+    if (start < s.end + gap && end > s.start - gap) {
+      const place = venueById(s.loc)?.name || 'другой площадке';
+      return gap
+        ? `${teacher} занят(а) на площадке «${place}» ${fromMin(s.start)}–${fromMin(s.end)}, нужен час на дорогу`
+        : `${teacher} уже ведёт занятие ${fromMin(s.start)}–${fromMin(s.end)} («${place}»)`;
+    }
+  }
+  return null;
+}
+
+// Педагоги, которые предлагали это же время на этой площадке и могут подхватить занятие (резерв).
+function reserveTeachers(loc, date, start, end, assigned) {
+  const cells = [];
+  for (let m = start; m < end; m += CELL_MINUTES) cells.push(fromMin(m));
+  const rows = db.prepare(`SELECT teacher, COUNT(*) AS cells FROM proposals
+    WHERE loc = ? AND date = ? AND status = 'open' AND teacher <> ? AND time IN (${cells.map(() => '?').join(',')})
+    GROUP BY teacher`).all(loc, date, assigned || '', ...cells);
+  return rows.filter(row => row.cells === cells.length).map(row => row.teacher);
+}
+
+function weekRange(query) {
+  const from = query.get('from'), to = query.get('to');
+  if (!DATE_RE.test(from || '') || !DATE_RE.test(to || '') || from > to) return null;
+  if ((Date.parse(to) - Date.parse(from)) / 86400000 > 42) return null;
+  return { from, to };
+}
+
+// SQLite COLLATE NOCASE не понимает кириллицу, поэтому дубли ищем без учёта регистра в коде.
+function teacherNameTaken(name, exceptName = null) {
+  const wanted = name.toLocaleLowerCase('ru');
+  return db.prepare('SELECT name FROM teachers').all()
+    .some(row => row.name !== exceptName && row.name.toLocaleLowerCase('ru') === wanted);
+}
+
+function teacherJson(row) {
+  return { name: row.name, phone: row.phone, telegram: row.telegram, note: row.note };
+}
+
+function readTeacherBody(body) {
+  const name = cleanText(body.name, 80);
+  const phone = cleanText(body.phone, 30);
+  const telegram = cleanText(body.telegram, 64);
+  const note = cleanText(body.note, 300);
+  if (name.length < 3) return { error: 'Укажите имя и фамилию преподавателя.' };
+  if (phone && !/^[+\d\s()-]{6,30}$/.test(phone)) return { error: 'Проверьте номер телефона.' };
+  if (telegram && !/^@?[\w.]{3,64}$|^https:\/\/t\.me\/[\w.]{3,64}$/.test(telegram)) return { error: 'Telegram укажите как @username или ссылку https://t.me/…' };
+  return { name, phone, telegram, note };
+}
 
 const PORT = Number(process.env.PORT || 8080);
 const siteByCode = new Map(STATIONS.map((site, index) => [site.code, { ...site, index: index + 1 }]));
@@ -130,11 +283,10 @@ function bookingTokenHash(token) {
 }
 
 function validateBooking(body) {
-  const location = Number(body.loc);
-  if (!Number.isInteger(location) || location < 0 || location >= STATIONS.length + 1) return 'Выберите площадку.';
+  if (!venueById(Number(body.loc))) return 'Выберите площадку.';
   if (!['under', 'over'].includes(body.age)) return 'Выберите возрастную группу.';
   if (!/^\d{4}-\d{2}-\d{2}$/.test(body.date || '') || Number.isNaN(Date.parse(`${body.date}T12:00:00Z`))) return 'Укажите дату занятия.';
-  if (!/^(?:[01]\d|2[0-3]):00$/.test(body.time || '')) return 'Укажите время занятия.';
+  if (!/^(?:[01]\d|2[0-3]):[03]0$/.test(body.time || '')) return 'Укажите время занятия.';
   if (typeof body.parent !== 'string' || body.parent.trim().length < 3 || body.parent.trim().length > 100) return 'Укажите ФИО родителя.';
   if (typeof body.child !== 'string' || body.child.trim().length < 3 || body.child.trim().length > 100) return 'Укажите ФИО ребёнка.';
   if (!/^\+7[3489]\d{9}$/.test(body.phone || '')) return 'Проверьте российский номер телефона.';
@@ -319,7 +471,7 @@ function parseMax(update) {
 const server = createServer(async (req, res) => {
   const path = new URL(req.url, `http://${req.headers.host || 'localhost'}`).pathname;
   res.setHeader('access-control-allow-origin', '*');
-  res.setHeader('access-control-allow-methods', 'GET, POST, OPTIONS');
+  res.setHeader('access-control-allow-methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
   res.setHeader('access-control-allow-headers', 'content-type');
   try {
     if (req.method === 'OPTIONS') {
@@ -344,8 +496,10 @@ const server = createServer(async (req, res) => {
     }
 
     if (req.method === 'GET' && path === '/api/schedule') {
-      const rows = db.prepare('SELECT location_index AS loc, age_group AS age, date, time, elective, teacher, capacity FROM schedule_slots ORDER BY date, time, location_index, age_group').all();
-      return json(res, 200, rows);
+      const rows = db.prepare('SELECT location_index AS loc, age_group AS age, date, time, elective, teacher, capacity, duration FROM schedule_slots ORDER BY date, time, location_index, age_group').all();
+      const today = new Date().toISOString().slice(0, 10);
+      return json(res, 200, rows.map(row => ({ ...row,
+        reserve: row.teacher && row.date >= today ? reserveTeachers(row.loc, row.date, toMin(row.time), toMin(row.time) + row.duration, row.teacher) : [] })));
     }
 
     if (req.method === 'POST' && path === '/api/schedule') {
@@ -355,13 +509,13 @@ const server = createServer(async (req, res) => {
       const saveSlot = db.prepare('INSERT INTO schedule_slots (location_index, age_group, date, time, elective, teacher, capacity) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(location_index, age_group, date, time) DO UPDATE SET elective=excluded.elective, teacher=excluded.teacher');
       for (const slot of body.slots) {
         const loc = Number(slot.loc);
-        if (!Number.isInteger(loc) || loc < 0 || loc >= STATIONS.length + 1 ||
+        if (!venueById(loc) ||
             !['under', 'over'].includes(slot.age) ||
             !/^\d{4}-\d{2}-\d{2}$/.test(slot.date || '') ||
-            !/^(?:[01]\d|2[0-3]):00$/.test(slot.time || '')) {
+            !/^(?:[01]\d|2[0-3]):[03]0$/.test(slot.time || '')) {
           return json(res, 400, { error: 'invalid_slot' });
         }
-        const inheritedCapacity = db.prepare('SELECT MAX(capacity) AS capacity FROM schedule_slots WHERE location_index=? AND date=? AND time=?').get(loc, slot.date, slot.time).capacity || 10;
+        const inheritedCapacity = db.prepare('SELECT MAX(capacity) AS capacity FROM schedule_slots WHERE location_index=? AND date=? AND time=?').get(loc, slot.date, slot.time).capacity || venueById(loc).capacity;
         saveSlot.run(loc, slot.age, slot.date, slot.time,
           String(slot.elective || '').slice(0, 100), String(slot.teacher || '').slice(0, 100), inheritedCapacity);
       }
@@ -372,7 +526,7 @@ const server = createServer(async (req, res) => {
       if (!needsRole(req, res, ['curator'])) return;
       const body = await readBody(req);
       const loc = Number(body.loc), capacity = Number(body.capacity);
-      if (!Number.isInteger(loc) || !/^\d{4}-\d{2}-\d{2}$/.test(body.date || '') || !/^(?:[01]\d|2[0-3]):00$/.test(body.time || '') || !Number.isInteger(capacity) || capacity < 1 || capacity > 100) return json(res, 400, { error: 'invalid_capacity' });
+      if (!Number.isInteger(loc) || !/^\d{4}-\d{2}-\d{2}$/.test(body.date || '') || !/^(?:[01]\d|2[0-3]):[03]0$/.test(body.time || '') || !Number.isInteger(capacity) || capacity < 1 || capacity > 100) return json(res, 400, { error: 'invalid_capacity' });
       const exists = db.prepare('SELECT COUNT(*) AS count FROM schedule_slots WHERE location_index=? AND date=? AND time=?').get(loc, body.date, body.time).count;
       if (!exists) return json(res, 404, { error: 'session_not_found' });
       const occupied = db.prepare("SELECT COUNT(*) AS count FROM booking_requests WHERE location_index=? AND date=? AND time=? AND (status='confirmed' OR (status='pending' AND expires_at>?))").get(loc, body.date, body.time, new Date().toISOString()).count;
@@ -388,25 +542,245 @@ const server = createServer(async (req, res) => {
       const age = query.get('age');
       const date = query.get('date');
       const time = query.get('time');
-      if (!Number.isInteger(loc) || loc < 0 || loc >= STATIONS.length + 1 || !['under', 'over'].includes(age) ||
-          !/^\d{4}-\d{2}-\d{2}$/.test(date || '') || !/^(?:[01]\d|2[0-3]):00$/.test(time || '')) {
+      if (!venueById(loc) || !['under', 'over'].includes(age) ||
+          !/^\d{4}-\d{2}-\d{2}$/.test(date || '') || !/^(?:[01]\d|2[0-3]):[03]0$/.test(time || '')) {
         return json(res, 400, { error: 'invalid_schedule_slot' });
       }
+      const removed = db.prepare('SELECT teacher, duration FROM schedule_slots WHERE location_index=? AND age_group=? AND date=? AND time=?').get(loc, age, date, time);
       const result = db.prepare('DELETE FROM schedule_slots WHERE location_index=? AND age_group=? AND date=? AND time=?').run(loc, age, date, time);
+      // Если занятие педагога удалено целиком (все группы), его ячейки снова становятся предложенными.
+      if (removed?.teacher && !db.prepare('SELECT 1 FROM schedule_slots WHERE location_index=? AND date=? AND time=? AND teacher=?').get(loc, date, time, removed.teacher)) {
+        db.prepare(`UPDATE proposals SET status='open', updated_at=? WHERE teacher=? AND loc=? AND date=? AND status='confirmed' AND time>=? AND time<?`)
+          .run(new Date().toISOString(), removed.teacher, loc, date, time, fromMin(toMin(time) + removed.duration));
+      }
       return json(res, 200, { deleted: result.changes > 0 });
     }
 
+    // Публично отдаются только имена преподавателей; телефоны и Telegram видит только куратор.
     if (req.method === 'GET' && path === '/api/teachers') {
       return json(res, 200, db.prepare('SELECT name FROM teachers ORDER BY name COLLATE NOCASE').all().map(row => row.name));
     }
 
+    if (req.method === 'GET' && path === '/api/teachers/details') {
+      if (!needsRole(req, res, ['curator'])) return;
+      return json(res, 200, db.prepare('SELECT * FROM teachers ORDER BY name COLLATE NOCASE').all().map(teacherJson));
+    }
+
     if (req.method === 'POST' && path === '/api/teachers') {
       if (!needsRole(req, res, ['curator'])) return;
+      const data = readTeacherBody(await readBody(req));
+      if (data.error) return json(res, 400, { error: data.error });
+      if (teacherNameTaken(data.name)) return json(res, 409, { error: 'Такой преподаватель уже есть в списке.' });
+      db.prepare('INSERT INTO teachers (name, phone, telegram, note) VALUES (?, ?, ?, ?)').run(data.name, data.phone, data.telegram, data.note);
+      return json(res, 201, data);
+    }
+
+    if (req.method === 'PUT' && path === '/api/teachers') {
+      if (!needsRole(req, res, ['curator'])) return;
       const body = await readBody(req);
-      const name = String(body.name || '').trim();
-      if (name.length < 3 || name.length > 80) return json(res, 400, { error: 'invalid_teacher_name' });
-      db.prepare('INSERT OR IGNORE INTO teachers (name) VALUES (?)').run(name);
-      return json(res, 201, { name });
+      const original = cleanText(body.originalName, 80);
+      const data = readTeacherBody(body);
+      if (data.error) return json(res, 400, { error: data.error });
+      if (!db.prepare('SELECT 1 FROM teachers WHERE name = ?').get(original)) return json(res, 404, { error: 'Преподаватель не найден.' });
+      if (teacherNameTaken(data.name, original)) {
+        return json(res, 409, { error: 'Преподаватель с таким именем уже есть.' });
+      }
+      db.exec('BEGIN');
+      try {
+        db.prepare('UPDATE teachers SET name=?, phone=?, telegram=?, note=? WHERE name=?').run(data.name, data.phone, data.telegram, data.note, original);
+        // При переименовании переносим имя и в уже назначенное расписание.
+        if (data.name !== original) db.prepare('UPDATE schedule_slots SET teacher=? WHERE teacher=?').run(data.name, original);
+        db.exec('COMMIT');
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+      return json(res, 200, data);
+    }
+
+    if (req.method === 'DELETE' && path === '/api/teachers') {
+      if (!needsRole(req, res, ['curator'])) return;
+      const name = new URL(req.url, 'http://localhost').searchParams.get('name') || '';
+      const today = new Date().toISOString().slice(0, 10);
+      const planned = db.prepare('SELECT COUNT(*) AS count FROM schedule_slots WHERE teacher = ? AND date >= ?').get(name, today).count;
+      if (planned) return json(res, 409, { error: `У преподавателя есть занятия в расписании (${planned}). Сначала замените его в этих слотах.` });
+      const result = db.prepare('DELETE FROM teachers WHERE name = ?').run(name);
+      if (!result.changes) return json(res, 404, { error: 'Преподаватель не найден.' });
+      return json(res, 200, { deleted: true });
+    }
+
+    // Предложения и занятия за период — для кабинета педагога и вкладки куратора.
+    if (req.method === 'GET' && path === '/api/proposals') {
+      if (!needsRole(req, res, ['curator', 'teacher'])) return;
+      const range = weekRange(new URL(req.url, 'http://localhost').searchParams);
+      if (!range) return json(res, 400, { error: 'Укажите период (from, to).' });
+      const proposals = db.prepare(`SELECT teacher, loc, date, time, status FROM proposals
+        WHERE date BETWEEN ? AND ? AND status <> 'withdrawn' ORDER BY date, time`).all(range.from, range.to);
+      const sessions = db.prepare(`SELECT location_index AS loc, date, time, teacher, MAX(duration) AS duration,
+          GROUP_CONCAT(age_group) AS ages FROM schedule_slots WHERE date BETWEEN ? AND ?
+        GROUP BY location_index, date, time, teacher ORDER BY date, time`).all(range.from, range.to)
+        .map(s => ({ ...s, ages: String(s.ages || '').split(',').filter(Boolean),
+          reserve: s.teacher ? reserveTeachers(s.loc, s.date, toMin(s.time), toMin(s.time) + s.duration, s.teacher) : [] }));
+      return json(res, 200, { proposals, sessions, travelMinutes: TRAVEL_MINUTES });
+    }
+
+    // Педагог сохраняет своё свободное время на неделю для выбранных площадок (заменяет прежнее предложение за этот период).
+    if (req.method === 'PUT' && path === '/api/proposals') {
+      if (!needsRole(req, res, ['curator', 'teacher'])) return;
+      const body = await readBody(req);
+      const teacher = cleanText(body.teacher, 80);
+      if (!db.prepare('SELECT 1 FROM teachers WHERE name = ?').get(teacher)) return json(res, 400, { error: 'Выберите себя в списке преподавателей.' });
+      if (!DATE_RE.test(body.from || '') || !DATE_RE.test(body.to || '') || body.from > body.to) return json(res, 400, { error: 'Неверный период.' });
+      const venueIds = [...new Set((Array.isArray(body.venues) ? body.venues : []).map(Number))];
+      if (!venueIds.length || venueIds.some(id => !venueById(id)?.active)) return json(res, 400, { error: 'Выберите хотя бы одну площадку.' });
+      const cells = Array.isArray(body.cells) ? body.cells : [];
+      if (cells.length > 7 * 28) return json(res, 400, { error: 'Слишком много ячеек.' });
+      for (const cell of cells) {
+        if (!DATE_RE.test(cell.date || '') || cell.date < body.from || cell.date > body.to || !CELL_RE.test(cell.time || '')
+          || toMin(cell.time) < DAY_START || toMin(cell.time) >= DAY_END) return json(res, 400, { error: 'Неверная ячейка расписания.' });
+      }
+      const now = new Date().toISOString();
+      let saved = 0;
+      const skipped = [];
+      db.exec('BEGIN');
+      try {
+        db.prepare(`DELETE FROM proposals WHERE teacher = ? AND date BETWEEN ? AND ? AND status IN ('open', 'withdrawn')`).run(teacher, body.from, body.to);
+        const insert = db.prepare(`INSERT INTO proposals (teacher, loc, date, time, status, updated_at) VALUES (?, ?, ?, ?, 'open', ?)
+          ON CONFLICT(teacher, loc, date, time) DO NOTHING`);
+        const sessionCache = new Map();
+        for (const cell of cells) {
+          if (!sessionCache.has(cell.date)) sessionCache.set(cell.date, teacherSessions(teacher, cell.date));
+          const start = toMin(cell.time);
+          for (const loc of venueIds) {
+            const reason = teacherConflict(teacher, loc, cell.date, start, start + CELL_MINUTES, sessionCache.get(cell.date));
+            if (reason) { skipped.push({ loc, date: cell.date, time: cell.time, reason }); continue; }
+            saved += insert.run(teacher, loc, cell.date, cell.time, now).changes;
+          }
+        }
+        db.exec('COMMIT');
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+      return json(res, 200, { saved, skipped: skipped.length, skippedDetails: skipped.slice(0, 20) });
+    }
+
+    // Куратор подтверждает выделенные ячейки: из подряд идущих ячеек нарезаются занятия выбранной длительности.
+    if (req.method === 'POST' && path === '/api/proposals/confirm') {
+      if (!needsRole(req, res, ['curator'])) return;
+      const body = await readBody(req);
+      const ages = [...new Set(Array.isArray(body.ages) ? body.ages : [])].filter(a => ['under', 'over'].includes(a));
+      const duration = Number(body.duration);
+      if (!ages.length) return json(res, 400, { error: 'Выберите возрастную группу.' });
+      if (![60, 90, 120].includes(duration)) return json(res, 400, { error: 'Длительность — 60, 90 или 120 минут.' });
+      const items = Array.isArray(body.items) ? body.items.slice(0, 2000) : [];
+      const groups = new Map();
+      for (const item of items) {
+        const teacher = cleanText(item.teacher, 80), loc = Number(item.loc);
+        if (!DATE_RE.test(item.date || '') || !CELL_RE.test(item.time || '') || !venueById(loc)) continue;
+        const open = db.prepare(`SELECT 1 FROM proposals WHERE teacher=? AND loc=? AND date=? AND time=? AND status='open'`).get(teacher, loc, item.date, item.time);
+        if (!open) continue;
+        const k = `${teacher}|${loc}|${item.date}`;
+        if (!groups.has(k)) groups.set(k, { teacher, loc, date: item.date, minutes: new Set() });
+        groups.get(k).minutes.add(toMin(item.time));
+      }
+      const created = [], skipped = [];
+      const now = new Date().toISOString();
+      db.exec('BEGIN');
+      try {
+        const insertSlot = db.prepare(`INSERT INTO schedule_slots (location_index, age_group, date, time, elective, teacher, capacity, duration)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
+        for (const g of groups.values()) {
+          const sorted = [...g.minutes].sort((a, b) => a - b);
+          const windows = [];
+          for (const m of sorted) {
+            const last = windows.at(-1);
+            if (last && last.end === m) last.end = m + CELL_MINUTES; else windows.push({ start: m, end: m + CELL_MINUTES });
+          }
+          for (const w of windows) {
+            if (w.end - w.start < duration) { skipped.push({ ...g, minutes: undefined, time: fromMin(w.start), reason: `окно ${fromMin(w.start)}–${fromMin(w.end)} короче занятия (${duration} мин)` }); continue; }
+            for (let start = w.start; start + duration <= w.end; start += duration) {
+              const time = fromMin(start), end = start + duration;
+              const reason = teacherConflict(g.teacher, g.loc, g.date, start, end);
+              if (reason) { skipped.push({ teacher: g.teacher, loc: g.loc, date: g.date, time, reason }); continue; }
+              const taken = db.prepare(`SELECT teacher FROM schedule_slots WHERE location_index=? AND date=? AND time=? AND teacher<>'' AND teacher<>? LIMIT 1`).get(g.loc, g.date, time, g.teacher);
+              if (taken) { skipped.push({ teacher: g.teacher, loc: g.loc, date: g.date, time, reason: `в это время на площадке уже занятие (${taken.teacher})` }); continue; }
+              const capacity = db.prepare('SELECT MAX(capacity) AS c FROM schedule_slots WHERE location_index=? AND date=? AND time=?').get(g.loc, g.date, time).c || venueById(g.loc).capacity;
+              let addedAges = 0;
+              for (const age of ages) {
+                if (db.prepare('SELECT 1 FROM schedule_slots WHERE location_index=? AND age_group=? AND date=? AND time=?').get(g.loc, age, g.date, time)) continue;
+                insertSlot.run(g.loc, age, g.date, time, cleanText(body.elective, 100), g.teacher, capacity, duration);
+                addedAges++;
+              }
+              if (!addedAges) { skipped.push({ teacher: g.teacher, loc: g.loc, date: g.date, time, reason: 'такие группы в это время уже есть' }); continue; }
+              // Ячейки занятия — подтверждены; предложения этого педагога на других площадках в это время и в пределах часа на дорогу — сняты.
+              db.prepare(`UPDATE proposals SET status='confirmed', updated_at=? WHERE teacher=? AND loc=? AND date=? AND time>=? AND time<?`)
+                .run(now, g.teacher, g.loc, g.date, time, fromMin(end));
+              for (const other of db.prepare(`SELECT DISTINCT loc FROM proposals WHERE teacher=? AND date=? AND loc<>? AND status='open'`).all(g.teacher, g.date, g.loc)) {
+                const gap = travelBetween(g.loc, other.loc);
+                db.prepare(`UPDATE proposals SET status='withdrawn', updated_at=? WHERE teacher=? AND loc=? AND date=? AND status='open' AND time>=? AND time<?`)
+                  .run(now, g.teacher, other.loc, g.date, fromMin(Math.max(0, start - gap)), fromMin(Math.min(24 * 60 - 1, end + gap)));
+              }
+              created.push({ teacher: g.teacher, loc: g.loc, date: g.date, time, duration, ages,
+                reserve: reserveTeachers(g.loc, g.date, start, end, g.teacher) });
+            }
+          }
+        }
+        db.exec('COMMIT');
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+      return json(res, 200, { created, skipped });
+    }
+
+    if (req.method === 'GET' && path === '/api/venues') {
+      return json(res, 200, db.prepare('SELECT * FROM venues ORDER BY sort, id').all().map(venueJson));
+    }
+
+    if (req.method === 'POST' && path === '/api/venues') {
+      if (!needsRole(req, res, ['curator'])) return;
+      const data = readVenueBody(await readBody(req));
+      if (data.error) return json(res, 400, { error: data.error });
+      const next = db.prepare('SELECT COALESCE(MAX(id), -1) + 1 AS id, COALESCE(MAX(sort), -1) + 1 AS sort FROM venues').get();
+      db.prepare(`INSERT INTO venues (id, name, address, capacity, map_2gis, map_yandex, map_google, active, sort)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(next.id, data.name, data.address, data.capacity, data.map_2gis, data.map_yandex, data.map_google, data.active, next.sort);
+      return json(res, 201, venueJson(venueById(next.id)));
+    }
+
+    const venuePath = path.match(/^\/api\/venues\/(\d+)$/);
+    // Удалить площадку можно, только если по ней нет расписания и записей — иначе в истории пропадёт её название.
+    if (req.method === 'DELETE' && venuePath) {
+      if (!needsRole(req, res, ['curator'])) return;
+      const id = Number(venuePath[1]);
+      const venue = venueById(id);
+      if (!venue) return json(res, 404, { error: 'Площадка не найдена.' });
+      const slots = db.prepare('SELECT COUNT(*) AS c FROM schedule_slots WHERE location_index = ?').get(id).c;
+      const bookingsCount = db.prepare('SELECT COUNT(*) AS c FROM booking_requests WHERE location_index = ?').get(id).c;
+      if (slots || bookingsCount) {
+        return json(res, 409, { error: `По площадке «${venue.name}» есть занятия (${slots}) или записи (${bookingsCount}). Удалить нельзя — снимите «Показывать», чтобы скрыть её от родителей.` });
+      }
+      db.exec('BEGIN');
+      try {
+        db.prepare('DELETE FROM proposals WHERE loc = ?').run(id);
+        db.prepare('DELETE FROM venues WHERE id = ?').run(id);
+        db.exec('COMMIT');
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+      return json(res, 200, { deleted: true });
+    }
+    if (req.method === 'PUT' && venuePath) {
+      if (!needsRole(req, res, ['curator'])) return;
+      const id = Number(venuePath[1]);
+      if (!venueById(id)) return json(res, 404, { error: 'Площадка не найдена.' });
+      const data = readVenueBody(await readBody(req));
+      if (data.error) return json(res, 400, { error: data.error });
+      db.prepare(`UPDATE venues SET name=?, address=?, capacity=?, map_2gis=?, map_yandex=?, map_google=?, active=? WHERE id=?`)
+        .run(data.name, data.address, data.capacity, data.map_2gis, data.map_yandex, data.map_google, data.active, id);
+      return json(res, 200, venueJson(venueById(id)));
     }
 
     if (req.method === 'GET' && path === '/api/availability') {
@@ -490,9 +864,10 @@ const server = createServer(async (req, res) => {
         .run(id, tokenHash, booking.loc, booking.age, booking.date, booking.time, JSON.stringify(booking), createdAt, expiresAt, createdAt);
       return json(res, 201, {
         requestId: id,
+        // Раньше здесь были неопределённые переменные: без ссылок BotHelp в .env запись сохранялась, а родитель видел ошибку.
         links: {
-          telegram: process.env.BOTHELP_TELEGRAM_LINK || `https://t.me/${telegramBot}?start=c1795815949069-ds`,
-          max: process.env.BOTHELP_MAX_LINK || `https://max.ru/${maxBot}?start=c1795816151286-ds`,
+          telegram: process.env.BOTHELP_TELEGRAM_LINK || '',
+          max: process.env.BOTHELP_MAX_LINK || '',
         },
       });
     }
