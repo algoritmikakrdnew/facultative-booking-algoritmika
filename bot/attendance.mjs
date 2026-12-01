@@ -222,8 +222,10 @@ async function syncGroup(client, run, group, insert) {
   if (!passed.length) return 0;
   // Группы только из списка групп (без учеников в фильтре «курс идёт») берём, если впереди ещё есть занятия.
   if (!group.fromStudentList && passed.length === lessons.length) return 0;
-  const students = ((await client.json(`/api/v2/group/student/index?groupId=${group.id}&expand=activeGroups`))?.data?.items || [])
-    .filter(s => (s.activeGroups || []).some(g => Number(g.id) === group.id));
+  // В общих онлайн-группах учатся дети других франчайзи: берём только учеников наших офисов
+  // (hasBranchAccess — так же отбирает список учеников backoffice).
+  const students = ((await client.json(`/api/v2/group/student/index?groupId=${group.id}&expand=activeGroups,branch`))?.data?.items || [])
+    .filter(s => s.hasBranchAccess !== false && (s.activeGroups || []).some(g => Number(g.id) === group.id));
   if (!students.length) return 0;
   const attendance = new Map();
   for (let i = 0; i < students.length; i += 30) {
@@ -241,7 +243,9 @@ async function syncGroup(client, run, group, insert) {
     const listed = run.streaks.get(`${s.id}:${group.id}`);
     // Серия пропусков из списка учеников backoffice — та же, что в фильтрах «пропустили 1 / 2+ урока».
     if (Number.isInteger(listed)) summary.streak = listed;
-    insert.run(run.id, group.branch.id, group.branch.city, group.id, String(info.title || group.title || ''), String(info.venue?.title || ''),
+    // Офис ученика — его собственный (в общей группе могут быть дети разных наших офисов).
+    const branch = BRANCHES.find(b => b.id === Number(s.branch?.id)) || group.branch;
+    insert.run(run.id, branch.id, branch.city, group.id, String(info.title || group.title || ''), String(info.venue?.title || ''),
       info.isOnline ? 1 : 0, teacher, String(info.course?.name || ''), Number(s.id), String(s.fullName || [s.lastName, s.firstName].filter(Boolean).join(' ')),
       Number.isFinite(Number(s.age)) ? Number(s.age) : null, String(s.parentName || ''), String(s.phone || ''), passed.length, lessons.length,
       JSON.stringify(summary));
