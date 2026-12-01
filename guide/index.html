@@ -1,0 +1,619 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Радар — отработки и успеваемость</title>
+<meta name="description" content="Радар: отработки и успеваемость учеников — теперь на сайте факультативов Алгоритмики.">
+<meta name="color-scheme" content="light dark">
+<style>
+:root{
+  --accent:#6D4CFF;
+  --accent-2:#A855F7;
+  --accent-3:#FF5FA2;
+  --grad:linear-gradient(100deg,#6D4CFF 0%,#A855F7 50%,#FF5FA2 100%);
+  --bg:#ffffff;
+  --bg-alt:#F5F5F7;
+  --text:#1D1D1F;
+  --muted:#6E6E73;
+  --card:#ffffff;
+  --line:rgba(0,0,0,.08);
+  --dark-bg:#000000;
+  --dark-text:#F5F5F7;
+  --dark-muted:#A1A1A6;
+  --dark-card:#1C1C1E;
+  --shadow:0 30px 80px -20px rgba(40,20,120,.28),0 10px 30px -10px rgba(0,0,0,.12);
+  --radius:28px;
+  --font:-apple-system,BlinkMacSystemFont,"SF Pro Display","Segoe UI",Inter,Roboto,"Helvetica Neue",Arial,sans-serif;
+}
+@media (prefers-color-scheme: dark){
+  :root{
+    --accent:#8B70FF;
+    --bg:#0B0B0F;
+    --bg-alt:#16161C;
+    --text:#F5F5F7;
+    --muted:#A1A1A6;
+    --card:#1C1C22;
+    --line:rgba(255,255,255,.1);
+    --dark-bg:#000000;
+    --dark-card:#18181D;
+    --shadow:0 30px 80px -20px rgba(109,76,255,.35),0 10px 30px -10px rgba(0,0,0,.6);
+  }
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+@media (prefers-reduced-motion: reduce){html{scroll-behavior:auto}}
+body{
+  margin:0;background:var(--bg);color:var(--text);
+  font-family:var(--font);font-size:18px;line-height:1.5;
+  -webkit-font-smoothing:antialiased;overflow-x:hidden;
+}
+@supports (overflow:clip){body{overflow-x:clip}}
+img{max-width:100%;display:block;height:auto}
+a{color:var(--accent)}
+h1,h2,h3{margin:0;letter-spacing:-.025em;line-height:1.05;overflow-wrap:break-word;hyphens:auto}
+p{margin:0}
+.wrap{width:100%;max-width:1120px;margin:0 auto;padding:0 22px}
+.wide{max-width:1280px}
+section{padding:clamp(80px,12vw,160px) 0;position:relative}
+.light{background:var(--bg)}
+.alt{background:var(--bg-alt)}
+.dark{background:var(--dark-bg);color:var(--dark-text)}
+.dark .muted,.dark .lead{color:var(--dark-muted)}
+.center{text-align:center}
+.eyebrow{font-size:clamp(15px,1.6vw,19px);font-weight:600;letter-spacing:.02em;margin-bottom:14px;color:var(--accent)}
+.dark .eyebrow{color:#B9A8FF}
+.h-xl{font-size:clamp(56px,13vw,150px);font-weight:800;letter-spacing:-.045em}
+.h-l{font-size:clamp(38px,7vw,88px);font-weight:700}
+.h-m{font-size:clamp(28px,4.2vw,52px);font-weight:700}
+.h-s{font-size:clamp(22px,2.6vw,30px);font-weight:700;letter-spacing:-.015em;line-height:1.15}
+.lead{font-size:clamp(19px,2.3vw,27px);line-height:1.35;color:var(--muted);font-weight:500;max-width:760px}
+.center .lead{margin-left:auto;margin-right:auto}
+.muted{color:var(--muted)}
+.grad{background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent}
+.mt-s{margin-top:16px}.mt-m{margin-top:28px}.mt-l{margin-top:56px}.mt-xl{margin-top:clamp(56px,8vw,100px)}
+
+/* nav */
+.nav{position:sticky;top:0;z-index:50;background:color-mix(in srgb,var(--bg) 78%,transparent);
+  -webkit-backdrop-filter:saturate(180%) blur(18px);backdrop-filter:saturate(180%) blur(18px);border-bottom:1px solid var(--line)}
+@supports not (background:color-mix(in srgb,red 50%,blue)){.nav{background:var(--bg)}}
+.nav .wrap{display:flex;align-items:center;justify-content:space-between;height:56px;gap:12px}
+.logo{display:flex;align-items:center;gap:10px;text-decoration:none;color:var(--text);font-weight:700;font-size:19px;letter-spacing:-.02em;white-space:nowrap}
+.logo-mark{width:32px;height:32px;border-radius:9px;background:#6D4CFF;color:#fff;display:grid;place-items:center;font-weight:800;font-size:17px;box-shadow:0 6px 16px -4px rgba(109,76,255,.6)}
+.nav-links{display:flex;gap:22px;font-size:14px}
+.nav-links a{color:var(--muted);text-decoration:none}
+.nav-links a:hover{color:var(--text)}
+@media (max-width:640px){.nav-links{display:none}}
+
+/* buttons */
+.btns{display:flex;flex-wrap:wrap;gap:14px;justify-content:center}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:50px;padding:0 28px;border-radius:999px;
+  font-size:17px;font-weight:600;text-decoration:none;transition:transform .2s ease,box-shadow .2s ease,background .2s}
+.btn-primary{background:#6D4CFF;color:#fff;box-shadow:0 12px 30px -10px rgba(109,76,255,.7)}
+.btn-primary:hover{transform:translateY(-2px);box-shadow:0 18px 40px -12px rgba(109,76,255,.8)}
+.btn-ghost{color:var(--accent);border:1.5px solid currentColor}
+.btn-ghost:hover{background:rgba(109,76,255,.08)}
+.dark .btn-ghost{color:#C9BBFF}
+.btn-big{min-height:62px;padding:0 40px;font-size:20px}
+
+/* hero */
+.hero{padding:clamp(70px,12vw,150px) 0 0;overflow:hidden;background:var(--bg)}
+.hero .glow{position:absolute;left:50%;top:-10%;width:min(1100px,140vw);height:700px;transform:translateX(-50%);
+  background:radial-gradient(closest-side,rgba(109,76,255,.22),rgba(168,85,247,.12) 45%,transparent 75%);pointer-events:none;z-index:0}
+.hero .wrap{position:relative;z-index:1}
+.radar-badge{display:inline-flex;align-items:center;gap:10px;padding:8px 16px 8px 10px;border-radius:999px;background:var(--bg-alt);border:1px solid var(--line);font-size:14px;font-weight:600;color:var(--muted)}
+.pulse{width:22px;height:22px;border-radius:50%;background:radial-gradient(circle,#6D4CFF 0 30%,transparent 32%);position:relative}
+.pulse::before,.pulse::after{content:"";position:absolute;inset:0;border-radius:50%;border:2px solid #6D4CFF;opacity:0;animation:ping 2.4s ease-out infinite}
+.pulse::after{animation-delay:1.2s}
+@keyframes ping{0%{transform:scale(.3);opacity:.9}100%{transform:scale(1.6);opacity:0}}
+.hero h1{margin-top:22px}
+.hero .slogan{font-size:clamp(26px,4.4vw,54px);font-weight:700;letter-spacing:-.03em;line-height:1.1;margin-top:18px;max-width:900px;margin-left:auto;margin-right:auto}
+.hero .lead{margin-top:22px}
+.hero .btns{margin-top:36px}
+.hero-shot{margin-top:clamp(56px,8vw,90px);perspective:1600px}
+.hero-shot .device{transform:rotateX(14deg) scale(.96);transform-origin:center top;transition:transform 1.2s cubic-bezier(.2,.7,.2,1)}
+.hero-shot.in .device{transform:none}
+
+/* device frame */
+.device{background:var(--card);border-radius:22px;box-shadow:var(--shadow);border:1px solid var(--line);overflow:hidden}
+.device .bar{height:34px;display:flex;align-items:center;gap:7px;padding:0 14px;background:var(--bg-alt);border-bottom:1px solid var(--line)}
+.device .bar i{width:11px;height:11px;border-radius:50%;background:#FF5F57}
+.device .bar i:nth-child(2){background:#FEBC2E}.device .bar i:nth-child(3){background:#28C840}
+.device .bar span{margin-left:12px;flex:1;max-width:340px;height:20px;border-radius:6px;background:var(--line);font-size:11px;line-height:20px;color:var(--muted);text-align:center;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;padding:0 8px}
+.device img{width:100%;background:#fff}
+.dark .device{background:#1C1C1E;border-color:rgba(255,255,255,.1)}
+.dark .device .bar{background:#2C2C2E;border-color:rgba(255,255,255,.08)}
+.dark .device .bar span{background:rgba(255,255,255,.1);color:#A1A1A6}
+.caption{font-size:14px;color:var(--muted);margin-top:14px;text-align:center}
+.dark .caption{color:var(--dark-muted)}
+@media (max-width:600px){.device{border-radius:14px}.device .bar{height:24px}.device .bar i{width:8px;height:8px}.device .bar span{display:none}}
+
+/* before / after */
+.ba{display:grid;grid-template-columns:1fr 1fr;gap:24px}
+@media (max-width:820px){.ba{grid-template-columns:1fr}}
+.ba-card{border-radius:var(--radius);padding:clamp(28px,4vw,48px)}
+.ba-before{background:#1C1C1E}
+.ba-after{background:linear-gradient(160deg,#2A1A6E 0%,#4A2BB8 55%,#6D4CFF 100%);box-shadow:0 40px 90px -30px rgba(109,76,255,.6)}
+.ba-card .tag{display:inline-block;font-size:14px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;padding:6px 14px;border-radius:999px;margin-bottom:22px}
+.ba-before .tag{background:rgba(255,255,255,.08);color:#A1A1A6}
+.ba-after .tag{background:rgba(255,255,255,.18);color:#fff}
+.ba ul{list-style:none;margin:0;padding:0;display:grid;gap:16px}
+.ba li{display:flex;gap:14px;font-size:clamp(17px,1.8vw,20px);line-height:1.4}
+.ba li::before{flex:none;width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font-size:14px;font-weight:700;margin-top:1px}
+.ba-before li{color:#A1A1A6}
+.ba-before li::before{content:"\2715";background:rgba(255,255,255,.08);color:#8E8E93}
+.ba-after li{color:#fff}
+.ba-after li::before{content:"\2713";background:#fff;color:#6D4CFF}
+.ba-time{margin-top:clamp(48px,7vw,80px);text-align:center}
+.ba-time .from{font-size:clamp(24px,3.4vw,40px);font-weight:700;color:#6E6E73;text-decoration:line-through;text-decoration-thickness:2px}
+.ba-time .to{font-size:clamp(40px,7vw,84px);font-weight:800;letter-spacing:-.04em;line-height:1.05;margin-top:6px}
+
+/* numbers */
+.nums{display:grid;grid-template-columns:repeat(4,1fr);gap:20px}
+@media (max-width:900px){.nums{grid-template-columns:1fr 1fr}}
+@media (max-width:420px){.nums{grid-template-columns:1fr}}
+.num{background:var(--card);border-radius:var(--radius);padding:34px 26px;border:1px solid var(--line)}
+.num b{display:block;font-size:clamp(60px,8vw,96px);font-weight:800;letter-spacing:-.05em;line-height:1}
+.num .u{font-size:clamp(19px,1.8vw,22px);font-weight:700;margin-top:12px}
+.num .d{font-size:15px;color:var(--muted);margin-top:6px}
+
+/* steps */
+.step{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:clamp(28px,5vw,72px);align-items:center;margin-top:clamp(70px,10vw,130px)}
+.step.flip .step-text{order:2}
+@media (max-width:900px){.step,.step.flip{grid-template-columns:1fr}.step.flip .step-text{order:0}}
+.step-n{display:inline-grid;place-items:center;width:52px;height:52px;border-radius:16px;background:var(--grad);color:#fff;font-weight:800;font-size:22px;margin-bottom:22px;box-shadow:0 12px 28px -10px rgba(109,76,255,.7)}
+.step-text p{font-size:clamp(17px,1.8vw,20px);color:var(--muted);margin-top:14px;line-height:1.5}
+.dark .step-text p{color:var(--dark-muted)}
+.step-text p strong{color:var(--text);font-weight:600}
+.dark .step-text p strong{color:var(--dark-text)}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:20px}
+.chip{display:inline-flex;align-items:center;gap:6px;font-size:15px;font-weight:600;padding:8px 14px;border-radius:999px;background:var(--bg-alt);border:1px solid var(--line);color:var(--text)}
+.dark .chip{background:#1C1C1E;border-color:rgba(255,255,255,.1);color:var(--dark-text)}
+.chip em{font-style:normal;color:var(--accent)}
+
+/* status legend */
+.legend{display:grid;gap:12px}
+.st{display:flex;align-items:flex-start;gap:16px;padding:20px 22px;border-radius:20px;background:var(--card);border:1px solid var(--line)}
+.dark .st{background:#141417;border-color:rgba(255,255,255,.08)}
+.st .dot{flex:none;width:14px;height:14px;border-radius:50%;margin-top:6px}
+.st b{display:block;font-size:clamp(16px,1.6vw,18px);font-weight:700}
+.st span{display:block;font-size:15px;color:var(--muted);margin-top:2px}
+.dark .st span{color:var(--dark-muted)}
+.s-ok .dot{background:#22C55E}.s-diff .dot{background:#F59E0B}.s-self .dot{background:#3B82F6}.s-no .dot{background:#EF4444}.s-nd .dot{background:#8E8E93}
+
+/* spreadsheet mock */
+.sheet{border-radius:22px;overflow:hidden;box-shadow:var(--shadow);border:1px solid var(--line);background:var(--card)}
+.sheet-head{display:flex;align-items:center;gap:12px;padding:16px 20px;background:#0F9D58;color:#fff;font-weight:700;font-size:16px}
+.sheet-head .ic{width:26px;height:32px;border-radius:4px;background:#fff;position:relative;flex:none}
+.sheet-head .ic::after{content:"";position:absolute;left:5px;right:5px;top:9px;bottom:7px;background:repeating-linear-gradient(0deg,#0F9D58 0 2px,transparent 2px 6px)}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:0}
+.cols div{padding:14px 20px;border-top:1px solid var(--line);font-size:16px;font-weight:600}
+.cols div:nth-child(odd){border-right:1px solid var(--line)}
+.cols div small{display:block;font-weight:500;color:var(--muted);font-size:13px}
+.dark .sheet{background:#1C1C1E;border-color:rgba(255,255,255,.1)}
+.dark .cols div{border-color:rgba(255,255,255,.08)}
+
+/* note card for "Мои занятия" */
+.note{border-radius:24px;padding:clamp(26px,4vw,40px);background:var(--card);border:1px solid var(--line);box-shadow:var(--shadow)}
+.note .row{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;font-size:15px;color:var(--muted)}
+.note .who{font-size:clamp(20px,2.2vw,24px);font-weight:700;margin-top:10px}
+.note .topic{margin-top:18px;padding:16px 18px;border-radius:16px;background:rgba(109,76,255,.1);color:var(--text);font-weight:600;font-size:17px}
+.note .topic small{display:block;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--accent);font-weight:700;margin-bottom:4px}
+.note .mini{margin-top:14px;font-size:13px;color:var(--muted)}
+
+/* flow */
+.flow{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-top:clamp(48px,6vw,72px)}
+@media (max-width:820px){.flow{grid-template-columns:1fr}}
+.flow div{background:#1C1C1E;border-radius:22px;padding:26px}
+.flow b{display:block;font-size:20px;color:#fff}
+.flow span{display:block;color:#A1A1A6;font-size:16px;margin-top:6px}
+.flow .k{font-size:13px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;margin-bottom:10px;color:#B9A8FF}
+
+/* how we count */
+.facts{display:grid;grid-template-columns:repeat(3,1fr);gap:20px}
+@media (max-width:900px){.facts{grid-template-columns:1fr}}
+.fact{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:clamp(28px,3.5vw,40px)}
+.fact .big{font-size:clamp(44px,5.5vw,64px);font-weight:800;letter-spacing:-.04em;line-height:1}
+.fact h3{margin-top:18px}
+.fact p{color:var(--muted);margin-top:10px;font-size:17px}
+
+/* faq */
+.faq{max-width:860px;margin:0 auto}
+.faq details{border-bottom:1px solid var(--line)}
+.faq summary{list-style:none;cursor:pointer;padding:28px 44px 28px 0;font-size:clamp(20px,2.4vw,26px);font-weight:700;letter-spacing:-.015em;position:relative;line-height:1.25}
+.faq summary::-webkit-details-marker{display:none}
+.faq summary::after{content:"+";position:absolute;right:4px;top:50%;transform:translateY(-50%);font-size:32px;font-weight:300;color:var(--accent);transition:transform .25s}
+.faq details[open] summary::after{transform:translateY(-50%) rotate(45deg)}
+.faq .ans{padding:0 0 28px;color:var(--muted);font-size:18px;max-width:720px}
+.faq .ans p+p{margin-top:10px}
+
+/* final */
+.final{overflow:hidden}
+.final .glow{position:absolute;left:50%;bottom:-40%;width:min(1100px,150vw);height:800px;transform:translateX(-50%);
+  background:radial-gradient(closest-side,rgba(109,76,255,.45),rgba(255,95,162,.15) 55%,transparent 75%);pointer-events:none}
+.final .wrap{position:relative}
+.fine{font-size:13px;color:#86868B;margin-top:40px}
+footer{background:var(--dark-bg);color:#86868B;font-size:13px;padding:24px 0 40px;border-top:1px solid rgba(255,255,255,.08)}
+footer .wrap{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
+
+/* reveal */
+.js .reveal{opacity:0;transform:translateY(48px);transition:opacity 1s cubic-bezier(.2,.7,.2,1),transform 1s cubic-bezier(.2,.7,.2,1)}
+.js .reveal.d1{transition-delay:.12s}.js .reveal.d2{transition-delay:.24s}.js .reveal.d3{transition-delay:.36s}
+.js .reveal.in{opacity:1;transform:none}
+@media (prefers-reduced-motion: reduce){
+  .js .reveal,.js .reveal.in{opacity:1;transform:none;transition:none}
+  .hero-shot .device{transform:none;transition:none}
+  .pulse::before,.pulse::after{animation:none}
+  .btn{transition:none}
+}
+:focus-visible{outline:3px solid var(--accent);outline-offset:3px;border-radius:8px}
+</style>
+</head>
+<body>
+
+<header class="nav">
+  <div class="wrap">
+    <a class="logo" href="/" aria-label="алгоритмика — на главную"><span class="logo-mark">А</span>алгоритмика</a>
+    <nav class="nav-links" aria-label="Разделы">
+      <a href="#curators">Кураторам</a>
+      <a href="#teachers">Преподавателям</a>
+      <a href="#rating">Рейтинг</a>
+      <a href="#faq">Вопросы</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+
+<!-- 1. HERO -->
+<section class="hero center">
+  <div class="glow" aria-hidden="true"></div>
+  <div class="wrap">
+    <div class="reveal"><span class="radar-badge"><span class="pulse" aria-hidden="true"></span>Новое на сайте факультативов</span></div>
+    <h1 class="h-xl grad reveal d1">Радар</h1>
+    <p class="slogan reveal d2">Ни один пропуск не останется незамеченным.</p>
+    <p class="lead reveal d3">Отработки и успеваемость учеников — теперь на сайте факультативов.</p>
+    <div class="btns reveal d3">
+      <a class="btn btn-primary" href="#curators">Для кураторов</a>
+      <a class="btn btn-ghost" href="#teachers">Для преподавателей</a>
+    </div>
+  </div>
+  <div class="wrap wide hero-shot reveal">
+    <div class="device">
+      <div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>Панель управления · Отработки</span></div>
+      <img src="img/kurator-zapis.png" width="2720" height="1800" alt="Вкладка «Отработки»: список «Пропустили 1 урок», у двух учеников статус «Не отработано», оба отмечены галочками; внизу панель «Педагог слота», «Слот» и кнопка «Записать на отработку»">
+    </div>
+  </div>
+  <div style="height:clamp(70px,10vw,140px)"></div>
+</section>
+
+<!-- 2. BEFORE / AFTER -->
+<section class="dark">
+  <div class="wrap">
+    <div class="center">
+      <p class="eyebrow reveal">Было → Стало</p>
+      <h2 class="h-l reveal d1">Меньше рутины.<br><span class="grad">Больше уверенности.</span></h2>
+    </div>
+    <div class="ba mt-xl">
+      <div class="ba-card ba-before reveal">
+        <span class="tag">Было</span>
+        <ul>
+          <li>Вручную выгружать пропуски из backoffice</li>
+          <li>Открывать профиль каждого ребёнка и считать задачи</li>
+          <li>Вести таблицу «Старший преподаватель»</li>
+          <li>Искать свободный слот на отработку</li>
+          <li>Передавать тему педагогу в мессенджере</li>
+          <li>Отметка «отработал» не гарантировала, что ребёнок решил задачи</li>
+        </ul>
+      </div>
+      <div class="ba-card ba-after reveal d1">
+        <span class="tag">Стало</span>
+        <ul>
+          <li>Всё в одном окне</li>
+          <li>Данные обновляются сами — каждое утро</li>
+          <li>Отработка проверяется по решённым задачам</li>
+          <li>Запись на отработку — в пару кликов</li>
+          <li>Тема сразу видна педагогу факультатива</li>
+        </ul>
+      </div>
+    </div>
+    <div class="ba-time">
+      <p class="from reveal">Часы ручной сверки</p>
+      <p class="to grad reveal d1">Пара минут утром.</p>
+    </div>
+  </div>
+</section>
+
+<!-- 3. NUMBERS -->
+<section class="alt">
+  <div class="wrap">
+    <div class="center">
+      <p class="eyebrow reveal">Коротко о главном</p>
+      <h2 class="h-l reveal d1">Цифры, которые<br>работают за вас.</h2>
+    </div>
+    <div class="nums mt-xl">
+      <div class="num reveal"><b class="grad">3</b><div class="u">офиса</div><div class="d">Краснодар, Санкт-Петербург, Нефтеюганск</div></div>
+      <div class="num reveal d1"><b class="grad">06:00</b><div class="u">каждое утро</div><div class="d">сайт сам забирает данные из backoffice</div></div>
+      <div class="num reveal d2"><b class="grad">4</b><div class="u">списка</div><div class="d">1 пропуск, 2+ подряд, отстающие, все ученики</div></div>
+      <div class="num reveal d3"><b class="grad">5</b><div class="u">статусов отработки</div><div class="d">от «подтверждена» до «нет данных»</div></div>
+    </div>
+  </div>
+</section>
+
+<!-- 4. CURATORS -->
+<section class="light" id="curators">
+  <div class="wrap">
+    <div class="center">
+      <p class="eyebrow reveal">Для кураторов</p>
+      <h2 class="h-l reveal d1">Увидели. Проверили.<br><span class="grad">Записали.</span></h2>
+      <p class="lead mt-m reveal d2">Пять шагов — от утреннего списка до обзвона родителей.</p>
+    </div>
+
+    <div class="step">
+      <div class="step-text reveal">
+        <span class="step-n">1</span>
+        <h3 class="h-m">Откройте «Отработки».</h3>
+        <p>Панель управления → вкладка <strong>«Отработки»</strong>. Цифра рядом показывает, сколько детей ждут внимания.</p>
+        <p>Вверху — когда были последние данные. Нужно свежее прямо сейчас? Кнопка <strong>«Обновить сейчас»</strong>.</p>
+      </div>
+      <div class="reveal d1">
+        <div class="device"><div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>Панель управления</span></div>
+          <img src="img/kurator-spisok.png" width="2720" height="1800" loading="lazy" alt="Панель управления: вкладка «Отработки», строка «Подключено», кнопка «Обновить сейчас», вкладки списков и фильтры">
+        </div>
+      </div>
+    </div>
+
+    <div class="step flip">
+      <div class="step-text reveal">
+        <span class="step-n">2</span>
+        <h3 class="h-m">Выберите список.</h3>
+        <div class="chips">
+          <span class="chip">Пропустили 1 урок</span>
+          <span class="chip">Пропустили 2+ подряд</span>
+          <span class="chip">Отстающие</span>
+          <span class="chip">Все ученики</span>
+        </div>
+        <p>Сузьте фильтрами: <strong>город, площадка, преподаватель, курс, статус отработки</strong>.</p>
+        <p>«Отстающие» — у кого мало решённых задач. Порог «низкий %» настраивается, по умолчанию — <strong>50%</strong>.</p>
+      </div>
+      <div class="reveal d1">
+        <div class="device"><div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>Отработки · Отстающие</span></div>
+          <img src="img/kurator-otstayushchie.png" width="2720" height="1800" loading="lazy" alt="Список «Отстающие»: у ученика три пропуска подряд с разными статусами отработки, % задач, уроки с низким %">
+        </div>
+      </div>
+    </div>
+
+    <div class="step">
+      <div class="step-text reveal">
+        <span class="step-n">3</span>
+        <h3 class="h-m">Проверьте статус отработки.</h3>
+        <p>Отметку педагога сверяем с <strong>решёнными задачами пропущенного урока</strong>. Галочка «отработал» больше не принимается на веру.</p>
+      </div>
+      <div class="legend reveal d1">
+        <div class="st s-ok"><span class="dot"></span><div><b>Отработка подтверждена задачами</b><span>Отметка есть, задачи решены.</span></div></div>
+        <div class="st s-diff"><span class="dot"></span><div><b>Расхождение: отметка есть, задач мало</b><span>Стоит уточнить у педагога.</span></div></div>
+        <div class="st s-self"><span class="dot"></span><div><b>Возможна самостоятельная работа</b><span>Отметки нет, но задачи решены.</span></div></div>
+        <div class="st s-no"><span class="dot"></span><div><b>Не отработано</b><span>Нужна запись на отработку.</span></div></div>
+        <div class="st s-nd"><span class="dot"></span><div><b>Нет данных</b><span>По уроку не загрузились задачи.</span></div></div>
+      </div>
+    </div>
+
+    <div class="step flip">
+      <div class="step-text reveal">
+        <span class="step-n">4</span>
+        <h3 class="h-m">Отметьте детей. Выберите слот.</h3>
+        <p>Поставьте <strong>галочки</strong> → выберите свободный слот факультатива <strong>любого педагога</strong> → <strong>«Записать на отработку»</strong>.</p>
+        <p>Тема «что отработать» подставится сама — её можно поправить. Сайт подскажет подходящие слоты: та же площадка или город, подходящий возраст.</p>
+      </div>
+      <div class="reveal d1">
+        <div class="device"><div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>Отработки · запись</span></div>
+          <img src="img/kurator-zapis.png" width="2720" height="1800" loading="lazy" alt="Отмечены два ученика, в колонке «Что отработать» подставлена тема пропущенного урока, внизу выбран слот и кнопка «Записать на отработку»">
+        </div>
+      </div>
+    </div>
+
+    <div class="step">
+      <div class="step-text reveal">
+        <span class="step-n">5</span>
+        <h3 class="h-m">Скачайте список для обзвона.</h3>
+        <p>Кнопка <strong>«Скачать для Google Таблиц»</strong> — готовый список для звонков родителям. Учитывает выбранные фильтры.</p>
+      </div>
+      <div class="sheet reveal d1">
+        <div class="sheet-head"><span class="ic" aria-hidden="true"></span>Список для обзвона</div>
+        <div class="cols">
+          <div>Имя<small>ученика</small></div>
+          <div>Группа</div>
+          <div>Пропущенный урок</div>
+          <div>Отработка<small>статус</small></div>
+          <div>% задач</div>
+          <div>Родитель</div>
+          <div>Телефон</div>
+          <div><small>только у куратора</small></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 5. TEACHERS -->
+<section class="dark" id="teachers">
+  <div class="wrap">
+    <div class="center">
+      <p class="eyebrow reveal">Для преподавателей</p>
+      <h2 class="h-l reveal d1">Все ваши ученики.<br><span class="grad">На одном экране.</span></h2>
+      <p class="lead mt-m reveal d2">Кто отстаёт, кто пропустил, что отработать — без таблиц и переписок.</p>
+    </div>
+
+    <div class="step">
+      <div class="step-text reveal">
+        <span class="step-n">1</span>
+        <h3 class="h-m">«Мои ученики».</h3>
+        <p>Кабинет преподавателя → вкладка <strong>«Мои ученики»</strong> → в поле «Я — преподаватель» <strong>выберите себя</strong>.</p>
+        <p>Появятся ученики ваших групп.</p>
+      </div>
+      <div class="reveal d1">
+        <div class="device"><div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>Кабинет преподавателя</span></div>
+          <img src="img/reiting.png" width="2720" height="1800" loading="lazy" alt="Кабинет преподавателя, вкладка «Мои ученики»: поле «Я — преподаватель» с подсказкой «Выберите себя»">
+        </div>
+      </div>
+    </div>
+
+    <div class="step flip">
+      <div class="step-text reveal">
+        <span class="step-n">2</span>
+        <h3 class="h-m">Смотрите % и пропуски.</h3>
+        <p>На карточке ребёнка: <strong>% решённых задач</strong> и средний % группы, <strong>пропуски</strong> и их отработка, <strong>уроки с низким %</strong>.</p>
+        <p>Отстающие подсвечены. Телефоны родителей преподавателю не показываются.</p>
+      </div>
+      <div class="reveal d1">
+        <div class="device"><div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>Мои ученики</span></div>
+          <img src="img/prepod-kartochki.png" width="2720" height="1800" loading="lazy" alt="Карточки учеников группы: пройдено уроков, % задач, пропуски, статусы отработки, уроки с низким %, отстающие подсвечены">
+        </div>
+      </div>
+    </div>
+
+    <div class="step">
+      <div class="step-text reveal">
+        <span class="step-n">3</span>
+        <h3 class="h-m">«Предложить на отработку».</h3>
+        <p>Выберите <strong>что отработать</strong>, добавьте <strong>комментарий</strong> — и «Отправить куратору».</p>
+        <p>Ребёнок попадёт к куратору в блок <strong>«Предложено преподавателями»</strong>. Куратор назначит слот и педагога — не обязательно того же.</p>
+      </div>
+      <div class="reveal d1">
+        <div class="device"><div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>Мои ученики</span></div>
+          <img src="img/prepod-predlozhit.png" width="2720" height="1800" loading="lazy" alt="Окно «Предложить на отработку»: поле «Что отработать», «Комментарий для куратора», кнопки «Отмена» и «Отправить куратору»">
+        </div>
+      </div>
+    </div>
+
+    <div class="step flip">
+      <div class="step-text reveal">
+        <span class="step-n">4</span>
+        <h3 class="h-m">Тема — уже в «Моих занятиях».</h3>
+        <p>Если ребёнка записали к вам на отработку, вы увидите в <strong>«Моих занятиях»</strong>, какую тему с ним пройти. Ничего не нужно пересылать в мессенджере.</p>
+      </div>
+      <div class="note reveal d1" style="background:#1C1C1E;border-color:rgba(255,255,255,.1)">
+        <div class="row" style="color:#A1A1A6"><span>Мои занятия</span><span>Факультатив</span></div>
+        <div class="who" style="color:#F5F5F7">Ученик на отработке</div>
+        <div class="topic" style="color:#F5F5F7;background:rgba(139,112,255,.18)"><small style="color:#B9A8FF">Что отработать</small>Пропущен урок: тема из курса ребёнка</div>
+        <div class="mini" style="color:#86868B">Схема для примера — тема подставляется из записи куратора.</div>
+      </div>
+    </div>
+
+    <div class="flow">
+      <div class="reveal"><span class="k">Преподаватель</span><b>Предлагает</b><span>тема + комментарий</span></div>
+      <div class="reveal d1"><span class="k">Куратор</span><b>Записывает</b><span>слот и педагог факультатива</span></div>
+      <div class="reveal d2"><span class="k">Педагог факультатива</span><b>Проводит</b><span>тема — в «Моих занятиях»</span></div>
+    </div>
+  </div>
+</section>
+
+<!-- 6. RATING -->
+<section class="alt" id="rating">
+  <div class="wrap">
+    <div class="center">
+      <p class="eyebrow reveal">Рейтинг педагогов</p>
+      <h2 class="h-l reveal d1">Результат —<br><span class="grad">в решённых задачах.</span></h2>
+      <p class="lead mt-m reveal d2">Педагоги — по среднему % решённых задач их учеников. Если учеников с данными меньше трёх — педагог внизу, с пометкой «мало данных».</p>
+    </div>
+    <div class="mt-xl reveal">
+      <div class="device"><div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>Рейтинг педагогов</span></div>
+        <img src="img/reiting.png" width="2720" height="1800" loading="lazy" alt="Таблица «Рейтинг педагогов по % решённых задач»: педагог, город, учеников с данными, средний %, отстающих">
+      </div>
+      <p class="caption">Колонки: педагог, город, учеников с данными, средний %, отстающих.</p>
+    </div>
+  </div>
+</section>
+
+<!-- 7. HOW WE COUNT -->
+<section class="light">
+  <div class="wrap">
+    <div class="center">
+      <p class="eyebrow reveal">Как считаем</p>
+      <h2 class="h-l reveal d1">Честно.<br><span class="grad">Без сюрпризов.</span></h2>
+    </div>
+    <div class="facts mt-xl">
+      <div class="fact reveal">
+        <div class="big grad">%</div>
+        <h3 class="h-s">Только уроки, где ребёнок был</h3>
+        <p>Пропуск не тянет процент вниз — для пропусков есть отдельная проверка отработки.</p>
+      </div>
+      <div class="fact reveal d1">
+        <div class="big grad">0</div>
+        <h3 class="h-s">Бонусные задачи не считаем</h3>
+        <p>Сравниваем по обязательным задачам — так честнее для всех детей и групп.</p>
+      </div>
+      <div class="fact reveal d2">
+        <div class="big grad">1×</div>
+        <h3 class="h-s">Данные из backoffice раз в день</h3>
+        <p>Каждое утро в 6:00. Нужно свежее — кнопка «Обновить сейчас».</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 8. FAQ -->
+<section class="alt" id="faq">
+  <div class="wrap">
+    <div class="center">
+      <p class="eyebrow reveal">Вопросы</p>
+      <h2 class="h-l reveal d1">Частые вопросы.</h2>
+    </div>
+    <div class="faq mt-l reveal">
+      <details>
+        <summary>Данные не совпадают с backoffice?</summary>
+        <div class="ans"><p>Нажмите «Обновить сейчас» — сайт заберёт свежие данные.</p><p>Не помогло — напишите куратору или владельцу и приложите ссылку на ученика.</p></div>
+      </details>
+      <details>
+        <summary>Почему я не вижу своих учеников?</summary>
+        <div class="ans"><p>Проверьте, что в поле «Я — преподаватель» выбрали себя.</p><p>Ваше имя в справочнике сайта должно совпадать с именем в backoffice.</p></div>
+      </details>
+      <details>
+        <summary>Кто видит телефоны родителей?</summary>
+        <div class="ans"><p>Только куратор. Преподавателю телефоны не показываются.</p></div>
+      </details>
+      <details>
+        <summary>Что значит «Нет данных»?</summary>
+        <div class="ans"><p>По этому уроку не загрузилась таблица задач, поэтому отработку проверить нельзя. Сайт честно об этом пишет.</p></div>
+      </details>
+    </div>
+  </div>
+</section>
+
+<!-- 9. FINAL -->
+<section class="dark final center">
+  <div class="glow" aria-hidden="true"></div>
+  <div class="wrap">
+    <h2 class="h-xl grad reveal">Радар.</h2>
+    <p class="slogan reveal d1" style="font-size:clamp(24px,4vw,48px);font-weight:700;letter-spacing:-.03em;line-height:1.1;margin-top:16px">Ни один пропуск не останется незамеченным.</p>
+    <div class="btns mt-l reveal d2"><a class="btn btn-primary btn-big" href="/">Открыть сайт</a></div>
+    <p class="fine reveal d3">На скриншотах — тестовые данные, имена вымышленные.</p>
+  </div>
+</section>
+
+</main>
+
+<footer>
+  <div class="wrap"><span>алгоритмика · факультативы</span><span>Радар — отработки и успеваемость</span></div>
+</footer>
+
+<script>
+(function(){
+  var root=document.documentElement;
+  var els=document.querySelectorAll('.reveal');
+  var reduce=window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if(reduce||!('IntersectionObserver' in window)){
+    for(var i=0;i<els.length;i++)els[i].classList.add('in');
+    return;
+  }
+  root.classList.add('js');
+  var io=new IntersectionObserver(function(entries){
+    entries.forEach(function(e){
+      if(e.isIntersecting){e.target.classList.add('in');io.unobserve(e.target);}
+    });
+  },{rootMargin:'0px 0px -8% 0px',threshold:0.12});
+  for(var j=0;j<els.length;j++)io.observe(els[j]);
+})();
+</script>
+</body>
+</html>

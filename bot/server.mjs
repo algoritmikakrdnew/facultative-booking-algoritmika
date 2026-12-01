@@ -504,6 +504,18 @@ const server = createServer(async (req, res) => {
       return res.end(readFileSync(join(here, '..', 'index.html')));
     }
 
+    // Презентация и инструкция «Радар»: только файлы из папки guide (страница и картинки), без выхода за её пределы.
+    if (req.method === 'GET' && (path === '/guide' || path === '/guide/' || /^\/guide\/(index\.html|img\/[a-z0-9-]+\.(png|jpg|webp))$/.test(path))) {
+      if (path === '/guide') { res.writeHead(301, { location: '/guide/' }); return res.end(); }
+      const file = path === '/guide/' ? 'index.html' : path.slice('/guide/'.length);
+      const type = file.endsWith('.html') ? 'text/html; charset=utf-8' : file.endsWith('.png') ? 'image/png' : file.endsWith('.webp') ? 'image/webp' : 'image/jpeg';
+      try {
+        const body = readFileSync(join(here, '..', 'guide', file));
+        res.writeHead(200, { 'content-type': type, 'cache-control': file.endsWith('.html') ? 'no-cache' : 'public, max-age=86400' });
+        return res.end(body);
+      } catch { return json(res, 404, { error: 'Not found' }); }
+    }
+
     if (req.method === 'GET' && path === '/health') return json(res, 200, { ok: true, reminderTime: REMINDER_TIME, stations: STATIONS.length });
 
     if (req.method === 'POST' && path === '/api/auth') {
