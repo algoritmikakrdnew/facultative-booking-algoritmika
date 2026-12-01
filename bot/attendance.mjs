@@ -280,6 +280,7 @@ async function runSync(run) {
     pruneRuns();
     console.log(`Backoffice: выгрузка #${run.id} готова — групп ${groupsWithStudents}, учеников ${students}, запросов ${run.requests}`);
   } catch (error) {
+    run.cancelled = true; // остальные запросы из очереди в backoffice не отправляем
     client.saveCookies();
     db.prepare('DELETE FROM bo_students WHERE run_id = ?').run(run.id);
     const auth = error instanceof BoAuthError;
@@ -307,7 +308,11 @@ export function startSync(trigger) {
   const id = Number(db.prepare("INSERT INTO bo_sync_runs (trigger, started_at, status, stage) VALUES (?, ?, 'running', 'Подготовка')")
     .run(trigger, new Date().toISOString()).lastInsertRowid);
   current = { id, done: 0, total: 0, stage: 'Подготовка', requests: 0, streaks: new Map(), cancelled: false };
-  runSync(current);
+  const run = current;
+  runSync(run).catch(error => {
+    console.error('Backoffice: сбой выгрузки:', error.message);
+    if (current === run) current = null;
+  });
   return { started: true, runId: id };
 }
 
@@ -334,7 +339,8 @@ export function syncStatus() {
 
 // Ежедневная выгрузка в 06:00 по Москве.
 export function scheduleDailySync() {
-  const tick = () => {
+  const tick = () => { try { dailyTick(); } catch (error) { console.error('Backoffice: ошибка планировщика:', error.message); } };
+  const dailyTick = () => {
     const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Moscow', year: 'numeric', month: '2-digit',
       day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date()).map(p => [p.type, p.value]));
     const today = `${parts.year}-${parts.month}-${parts.day}`;

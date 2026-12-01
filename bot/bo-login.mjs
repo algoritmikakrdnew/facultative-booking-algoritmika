@@ -42,21 +42,40 @@ async function close(status, message) {
 
 export async function stopLogin() { await close('closed', 'Окно входа закрыто'); }
 
+// Разрешённые адреса для браузера окна входа: сам backoffice и Яндекс SmartCaptcha (капча на странице входа).
+// Всё остальное (счётчики, виджеты и т. п.) не загружаем — меньше памяти и лишних обращений.
+const ALLOWED_HOST = /(^|\.)algoritmika\.org$|^smartcaptcha\.yandexcloud\.net$|^yastatic\.net$/i;
+
 export async function startLogin() {
   if (session) return loginState();
+  // Сессию занимаем сразу, до первого await: второй быстрый запрос получит уже идущий запуск, а не второй Chromium.
+  const s = session = { status: 'starting', message: 'Запускаем браузер…', frame: null, waiters: [], lastActivity: Date.now(), startedAt: Date.now(), checking: false };
+  const stillMine = async () => {
+    if (session === s) return;
+    try { await s.browser?.close(); } catch {}
+    throw new Error('Окно входа закрыто');
+  };
   let chromium;
   try {
     ({ chromium } = await import('playwright'));
   } catch {
-    lastResult = { status: 'error', message: 'На сервере не установлен Playwright. См. README: npm install и npx playwright install chromium.', at: new Date().toISOString() };
+    await close('error', 'На сервере не установлен Playwright. См. README: npm ci и npx playwright install chromium.');
     throw new Error(lastResult.message);
   }
-  const s = session = { status: 'starting', message: 'Запускаем браузер…', frame: null, waiters: [], lastActivity: Date.now(), startedAt: Date.now(), checking: false };
   try {
+    await stillMine();
     s.browser = await chromium.launch({ headless: true, args: CHROMIUM_ARGS });
+    await stillMine();
+    // Если Chromium упал (например, не хватило памяти) — сразу закрываем окно входа, а не ждём 10 минут.
+    s.browser.on('disconnected', () => { if (session === s) close('error', 'Браузер на сервере неожиданно закрылся. Попробуйте ещё раз.').catch(() => {}); });
     s.context = await s.browser.newContext({ viewport: VIEWPORT, locale: 'ru-RU', timezoneId: 'Europe/Moscow' });
+    await s.context.route('**/*', route => {
+      let host = '';
+      try { host = new URL(route.request().url()).hostname; } catch {}
+      return (ALLOWED_HOST.test(host) ? route.continue() : route.abort('blockedbyclient')).catch(() => {});
+    });
     s.page = await s.context.newPage();
-    // Новые вкладки (если сайт откроет) показываем в том же окне.
+    // Новые вкладки (если сайт откроет) закрываем — показываем только основное окно.
     s.context.on('page', async page => { if (session === s && page !== s.page) { try { await page.close(); } catch {} } });
     s.cdp = await s.context.newCDPSession(s.page);
     s.cdp.on('Page.screencastFrame', ({ data, sessionId, metadata }) => {
@@ -65,12 +84,14 @@ export async function startLogin() {
       s.waiters.splice(0).forEach(wake => wake());
     });
     await s.cdp.send('Page.startScreencast', { format: 'jpeg', quality: 60, maxWidth: VIEWPORT.width, maxHeight: VIEWPORT.height, everyNthFrame: 1 });
+    await stillMine();
     s.status = 'ready';
     s.message = 'Войдите в backoffice: логин, пароль, при необходимости капча и код из почты.';
     s.page.goto(LOGIN_URL, { waitUntil: 'domcontentloaded', timeout: 45_000 }).catch(() => { if (session === s) s.message = 'Страница входа загружается медленно — подождите или нажмите «Обновить страницу».'; });
-    s.timer = setInterval(() => watch(s), 1500);
+    s.timer = setInterval(() => watch(s).catch(error => console.error('Backoffice login: ошибка проверки:', String(error?.message).split('\n')[0])), 1500);
   } catch (error) {
-    console.error('Backoffice login: не удалось запустить браузер:', error.message.split('\n')[0]);
+    if (session !== s) throw new Error(lastResult?.message || 'Окно входа закрыто');
+    console.error('Backoffice login: не удалось запустить браузер:', String(error.message).split('\n')[0]);
     await close('error', 'Не удалось запустить браузер на сервере. Проверьте установку Chromium (см. README).');
     throw new Error(lastResult.message);
   }

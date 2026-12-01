@@ -102,9 +102,10 @@ export function summarizeStudent({ studentId, lessons, attendance, stats, thresh
     .map(l => ({ id: l.id, title: l.title, date: l.date, workedOff: l.status === 'confirmed-by-teacher' }));
   const streakMissed = visited.slice(visited.length - streak).map(l => ({ id: l.id, title: l.title, date: l.date, workedOff: l.status === 'confirmed-by-teacher' }));
   const lastPresent = [...perLesson].reverse().find(l => l.status === 'present');
-  const counted = perLesson.filter(l => l.total);
+  // % задач — только по урокам, где ученик присутствовал: пропуски учитываются отдельно (серия и список пропусков).
+  const counted = perLesson.filter(l => l.status === 'present' && l.total);
   const done = counted.reduce((n, l) => n + l.done, 0), total = counted.reduce((n, l) => n + l.total, 0);
-  const low = perLesson.filter(l => l.status !== 'absent' && l.total && l.percent < threshold)
+  const low = counted.filter(l => l.percent < threshold)
     .map(l => ({ id: l.id, title: l.title, date: l.date, percent: l.percent }));
   return {
     attended: perLesson.filter(l => l.status === 'present').length,

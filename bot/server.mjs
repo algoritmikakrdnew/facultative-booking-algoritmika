@@ -828,7 +828,7 @@ const server = createServer(async (req, res) => {
     }
 
     if (path.startsWith('/api/bo/') || path.startsWith('/api/attendance/')) {
-      return handleAttendanceApi(req, res, path, { db, json, readBody, needsRole, insertCuratorBooking });
+      return await handleAttendanceApi(req, res, path, { db, json, readBody, needsRole, insertCuratorBooking });
     }
 
     if (req.method === 'DELETE' && /^\/api\/bookings\/[0-9a-f-]+$/i.test(path)) {
@@ -960,10 +960,13 @@ const server = createServer(async (req, res) => {
     return json(res, 404, { error: 'not_found' });
   } catch (error) {
     console.error('Request failed:', error.message);
+    if (res.headersSent) return res.end();
     return json(res, 500, { error: 'internal_error' });
   }
 });
 
+// Страховка: необработанная ошибка в фоновой задаче не должна останавливать весь сайт.
+process.on('unhandledRejection', error => console.error('Unhandled rejection:', String(error?.message || error).split('\n')[0]));
 await initAttendance(db);
 server.listen(PORT, '0.0.0.0', () => console.log(`Bot service listening on ${PORT}; reminder time ${REMINDER_TIME}`));
 setInterval(() => deliverDueReminders().catch(error => console.error('Reminder job failed:', error.message)), 60_000).unref();

@@ -43,7 +43,8 @@ test('итог по ученику: серия пропусков, пропущ�
   assert.equal(s.streak, 2);
   assert.deepEqual(s.streakMissed.map(m => [m.title, m.workedOff]), [['М1У2. Б', true], ['М1У3. В', false]]);
   assert.equal(s.attended, 1);
-  assert.equal(s.percent, 40);
+  assert.equal(s.percent, 75); // только урок, где ученик присутствовал (3 из 4)
+  assert.deepEqual([s.done, s.total], [3, 4]);
   assert.equal(s.lastPresent.title, 'М1У1. А');
   assert.equal(makeupTopic({ ...s, lowRecent: [] }), 'Пропущен урок: «М1У3. В» (15.11)');
 });

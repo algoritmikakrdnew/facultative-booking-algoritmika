@@ -53,6 +53,17 @@ export function normalizePhone(value) {
   return digits.length === 10 ? '+7' + digits : '';
 }
 
+// Сегодняшняя дата по Москве (YYYY-MM-DD).
+export const moscowDate = (now = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Moscow', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
+
+// Тело запроса как объект; null, массив, число или битый JSON — null (обработчик ответит 400).
+async function readObject(readBody, req) {
+  try {
+    const body = await readBody(req);
+    return body && typeof body === 'object' && !Array.isArray(body) ? body : null;
+  } catch { return null; }
+}
+
 const shortDate = date => date ? `${date.slice(8, 10)}.${date.slice(5, 7)}` : '';
 
 // Что отработать: сначала последние пропущенные уроки (без отметки «отработано»), затем уроки с малым % задач.
@@ -69,7 +80,7 @@ function snapshot(db) {
   const threshold = getThreshold();
   const teachers = db.prepare('SELECT name FROM teachers').all().map(r => r.name);
   const venues = db.prepare('SELECT * FROM venues').all();
-  const today = new Date().toISOString().slice(0, 10);
+  const today = moscowDate();
   // Будущие записи на отработку — чтобы не записать ребёнка дважды.
   const booked = new Map();
   for (const row of db.prepare(`SELECT id, booking_json FROM booking_requests WHERE status = 'confirmed' AND date >= ? AND booking_json LIKE '%"makeup"%'`).all(today)) {
@@ -92,7 +103,7 @@ function snapshot(db) {
       unmatched.set(label, u);
     }
     const lessons = d.lessons || [];
-    const low = lessons.filter(l => l.status !== 'absent' && l.percent !== null && l.percent < threshold);
+    const low = lessons.filter(l => l.status === 'present' && l.percent !== null && l.percent < threshold);
     const lastFour = new Set(lessons.slice(-4).map(l => l.n));
     const lowRecent = low.filter(l => lastFour.has(l.n));
     if (d.percent !== null) {
@@ -125,8 +136,12 @@ export async function handleAttendanceApi(req, res, path, { db, json, readBody, 
 
   // ----- Подключение backoffice (только куратор) -----
   if (req.method === 'GET' && path === '/api/attendance/status') {
-    if (!needsRole(req, res, ['curator', 'teacher'])) return;
-    return json(res, 200, { ...syncStatus(), login: loginState() });
+    const role = needsRole(req, res, ['curator', 'teacher']);
+    if (!role) return;
+    const status = syncStatus();
+    // Преподавателю — только дата последних данных, без аккаунта backoffice и текстов ошибок.
+    if (role !== 'curator') return json(res, 200, { lastOk: status.lastOk && { finishedAt: status.lastOk.finishedAt }, running: !!status.running });
+    return json(res, 200, { ...status, login: loginState() });
   }
   if (path.startsWith('/api/bo/')) {
     if (!needsRole(req, res, ['curator'])) return;
@@ -142,8 +157,8 @@ export async function handleAttendanceApi(req, res, path, { db, json, readBody, 
     }
     if (req.method === 'POST' && path === '/api/bo/login/input') {
       // Тело запроса может содержать пароль — не логируем ни его, ни ошибки с ним.
-      let body;
-      try { body = await readBody(req); } catch { return json(res, 400, { error: 'Неверный запрос' }); }
+      const body = await readObject(readBody, req);
+      if (!body) return json(res, 400, { error: 'Неверный запрос' });
       try { await sendInput(body); return json(res, 200, { ok: true }); } catch (error) { return json(res, 409, { error: error.message }); }
     }
     if (req.method === 'POST' && path === '/api/bo/logout') { forgetSession(); return json(res, 200, { ok: true }); }
@@ -159,7 +174,8 @@ export async function handleAttendanceApi(req, res, path, { db, json, readBody, 
 
   if (req.method === 'PUT' && path === '/api/attendance/settings') {
     if (!needsRole(req, res, ['curator'])) return;
-    const body = await readBody(req);
+    const body = await readObject(readBody, req);
+    if (!body) return json(res, 400, { error: 'Неверный запрос' });
     const threshold = Number(body.threshold);
     if (!Number.isInteger(threshold) || threshold < 1 || threshold > 100) return json(res, 400, { error: 'Порог — целое число от 1 до 100.' });
     setThreshold(threshold);
@@ -176,13 +192,14 @@ export async function handleAttendanceApi(req, res, path, { db, json, readBody, 
   // Запись выбранных учеников на свободный слот факультатива с пометкой «что отработать».
   if (req.method === 'POST' && path === '/api/attendance/book') {
     if (!needsRole(req, res, ['curator'])) return;
-    const body = await readBody(req);
+    const body = await readObject(readBody, req);
+    if (!body) return json(res, 400, { error: 'Неверный запрос' });
     const loc = Number(body.loc);
     if (!['under', 'over'].includes(body.age) || !DATE_RE.test(body.date || '') || !CELL_RE.test(body.time || '')) return json(res, 400, { error: 'Выберите слот.' });
     if (!db.prepare('SELECT 1 FROM schedule_slots WHERE location_index=? AND age_group=? AND date=? AND time=?').get(loc, body.age, body.date, body.time)) {
       return json(res, 404, { error: 'Такого слота нет в расписании. Обновите страницу.' });
     }
-    const items = Array.isArray(body.items) ? body.items.slice(0, 30) : [];
+    const items = Array.isArray(body.items) ? body.items.filter(i => i && typeof i === 'object').slice(0, 30) : [];
     if (!items.length) return json(res, 400, { error: 'Отметьте учеников.' });
     const { students } = snapshot(db);
     const results = [];
