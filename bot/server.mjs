@@ -6,6 +6,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { INTRO, REMINDER_TIME, REMINDER_OFFSETS, STATIONS } from './config.mjs';
 import { connectChannel, forwardIncomingMessage, sendManagerMessageToChannel } from './amo.mjs';
+import { initAttendance, scheduleDailySync } from './attendance.mjs';
+import { handleAttendanceApi, venueCity } from './attendance-api.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const db = new DatabaseSync(process.env.DATABASE_FILE || join(here, 'bot.sqlite'));
@@ -111,7 +113,7 @@ function cleanUrl(value) {
 
 function venueJson(row) {
   return { id: row.id, name: row.name, address: row.address, capacity: row.capacity,
-    map2gis: row.map_2gis, mapYandex: row.map_yandex, mapGoogle: row.map_google, active: !!row.active, sort: row.sort };
+    map2gis: row.map_2gis, mapYandex: row.map_yandex, mapGoogle: row.map_google, active: !!row.active, sort: row.sort, city: venueCity(row) };
 }
 
 function readVenueBody(body) {
@@ -299,6 +301,24 @@ function phoneAlreadyBooked(body, now) {
       AND (status='confirmed' OR (status='pending' AND expires_at>?))`)
     .all(Number(body.loc), body.date, body.time, now);
   return rows.some(row => JSON.parse(row.booking_json).phone === body.phone);
+}
+
+// Подтверждённая запись от куратора (вручную или на отработку). Проверяет общую вместимость площадки в это время.
+// extra — дополнительные поля записи, например makeup: { studentId, groupId, topic } для отработки.
+function insertCuratorBooking({ loc, age, date, time, parent, child, phone, extra = {} }) {
+  const createdAt = new Date().toISOString();
+  const slot = db.prepare('SELECT elective, teacher FROM schedule_slots WHERE location_index=? AND age_group=? AND date=? AND time=?').get(loc, age, date, time);
+  const occupied = db.prepare(`SELECT COUNT(*) AS count FROM booking_requests
+    WHERE location_index=? AND date=? AND time=? AND (status='confirmed' OR (status='pending' AND expires_at>?))`).get(loc, date, time, createdAt).count;
+  const capacity = db.prepare('SELECT COALESCE(MAX(capacity),10) AS capacity FROM schedule_slots WHERE location_index=? AND date=? AND time=?').get(loc, date, time).capacity;
+  if (occupied >= capacity) return { error: 'На выбранное время свободных мест больше нет.' };
+  const id = randomUUID(), tokenHash = bookingTokenHash(`curator_${randomBytes(18).toString('base64url')}`);
+  const booking = { loc, age, date, time, elective: slot?.elective || '', teacher: slot?.teacher || '', parent, child, phone, ...extra };
+  db.prepare(`INSERT INTO booking_requests
+    (id, token_hash, status, location_index, age_group, date, time, booking_json, created_at, expires_at, confirmed_at)
+    VALUES (?, ?, 'confirmed', ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(id, tokenHash, loc, age, date, time, JSON.stringify(booking), createdAt, createdAt, createdAt);
+  return { booking: { ...booking, id, createdAt } };
 }
 
 function stationPrompt() {
@@ -799,26 +819,16 @@ const server = createServer(async (req, res) => {
       const body = await readBody(req);
       const validationError = validateBooking(body);
       if (validationError) return json(res, 400, { error: validationError });
-      const slot = db.prepare('SELECT elective, teacher FROM schedule_slots WHERE location_index=? AND age_group=? AND date=? AND time=?')
-        .get(Number(body.loc), body.age, body.date, body.time);
       const createdAt = new Date().toISOString();
       db.prepare("UPDATE booking_requests SET status='expired' WHERE status='pending' AND expires_at<=?").run(createdAt);
       if (phoneAlreadyBooked(body, createdAt)) return json(res, 409, { error: 'Этот номер телефона уже записан на выбранное время.' });
-      const occupied = db.prepare(`SELECT COUNT(*) AS count FROM booking_requests
-        WHERE location_index=? AND date=? AND time=?
-          AND (status='confirmed' OR (status='pending' AND expires_at>?))`)
-        .get(Number(body.loc), body.date, body.time, createdAt).count;
-      const capacity = db.prepare('SELECT COALESCE(MAX(capacity),10) AS capacity FROM schedule_slots WHERE location_index=? AND date=? AND time=?')
-        .get(Number(body.loc), body.date, body.time).capacity;
-      if (occupied >= capacity) return json(res, 409, { error: 'На выбранное время свободных мест больше нет.' });
-      const id = randomUUID(), tokenHash = bookingTokenHash(`curator_${randomBytes(18).toString('base64url')}`);
-      const booking = { loc:Number(body.loc), age:body.age, date:body.date, time:body.time, elective:slot?.elective||'', teacher:slot?.teacher||'',
-        parent:body.parent.trim(), child:body.child.trim(), phone:body.phone };
-      db.prepare(`INSERT INTO booking_requests
-        (id, token_hash, status, location_index, age_group, date, time, booking_json, created_at, expires_at, confirmed_at)
-        VALUES (?, ?, 'confirmed', ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(id, tokenHash, booking.loc, booking.age, booking.date, booking.time, JSON.stringify(booking), createdAt, createdAt, createdAt);
-      return json(res, 201, { ...booking, id, createdAt });
+      const result = insertCuratorBooking({ loc: Number(body.loc), age: body.age, date: body.date, time: body.time,
+        parent: body.parent.trim(), child: body.child.trim(), phone: body.phone });
+      return result.error ? json(res, 409, { error: result.error }) : json(res, 201, result.booking);
+    }
+
+    if (path.startsWith('/api/bo/') || path.startsWith('/api/attendance/')) {
+      return handleAttendanceApi(req, res, path, { db, json, readBody, needsRole, insertCuratorBooking });
     }
 
     if (req.method === 'DELETE' && /^\/api\/bookings\/[0-9a-f-]+$/i.test(path)) {
@@ -954,7 +964,9 @@ const server = createServer(async (req, res) => {
   }
 });
 
+await initAttendance(db);
 server.listen(PORT, '0.0.0.0', () => console.log(`Bot service listening on ${PORT}; reminder time ${REMINDER_TIME}`));
 setInterval(() => deliverDueReminders().catch(error => console.error('Reminder job failed:', error.message)), 60_000).unref();
+scheduleDailySync();
 
 export { db, getSubscriber, siteByCode, REMINDER_OFFSETS };

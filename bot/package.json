@@ -1,0 +1,16 @@
+{
+  "name": "facultative-booking-server",
+  "private": true,
+  "description": "Сервер сайта записи на факультативы Алгоритмики",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env server.mjs",
+    "test": "node --test test/"
+  },
+  "dependencies": {
+    "playwright": "1.65.1"
+  }
+}

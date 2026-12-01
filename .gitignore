@@ -6,3 +6,4 @@ bot/bot.sqlite-shm
 bot/bot.sqlite-wal
 bot/cloudflared-*.log
 /data/
+bot/node_modules/

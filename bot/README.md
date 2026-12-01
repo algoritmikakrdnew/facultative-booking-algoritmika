@@ -21,6 +21,14 @@ node --env-file=.env server.mjs
 - `GET /api/bookings` — список записей для авторизованных кабинетов;
 - `GET/POST /api/teachers` — общий список преподавателей;
 - `POST /api/auth` — проверка пароля куратора или преподавателя.
+- `GET /api/attendance/status` — подключение backoffice, ход и итог выгрузки;
+- `POST /api/attendance/sync` — запустить выгрузку (куратор);
+- `GET /api/attendance/students` — последний снимок учеников с пропусками и % задач (куратор);
+- `POST /api/attendance/book` — записать отмеченных учеников в слот с пометкой «что отработать» (куратор);
+- `PUT /api/attendance/settings` — порог «низкого» % задач (куратор);
+- `POST /api/bo/login/start|stop|input`, `GET /api/bo/login/frame` — окно входа в backoffice (куратор).
+
+Подробности про backoffice и установку Chromium — в корневом README, раздел «Отработки».
 
 Расписание, записи и преподаватели хранятся в SQLite. Страница не использует локальное хранилище браузера для общих данных.
 
