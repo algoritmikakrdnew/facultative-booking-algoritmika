@@ -199,10 +199,11 @@ async function pagesOf(client, base, parse) {
 
 async function groupLessons(client, groupId) {
   const items = [];
-  for (let page = 1; page <= 10; page++) {
+  // Страницы этого API нумеруются с нуля: page=0 — первая (в ответе currentPage=1), page=1 — вторая.
+  for (let page = 0; page < 10; page++) {
     const body = await client.json(`/api/v2/group/lesson/index?groupId=${groupId}&perPage=100&page=${page}`);
     items.push(...(body?.data?.items || []));
-    if (page >= (body?.data?._meta?.pageCount || 1)) break;
+    if (page + 1 >= (body?.data?._meta?.pageCount || 1)) break;
   }
   return normalizeLessons(items);
 }
