@@ -809,9 +809,14 @@ const server = createServer(async (req, res) => {
     }
 
     if (req.method === 'GET' && path === '/api/bookings') {
-      if (!needsRole(req, res, ['curator', 'teacher'])) return;
+      const role = needsRole(req, res, ['curator', 'teacher']);
+      if (!role) return;
       const rows = db.prepare("SELECT b.id, b.booking_json, b.created_at, s.elective AS scheduled_elective, s.teacher AS scheduled_teacher FROM booking_requests b LEFT JOIN schedule_slots s ON s.location_index=b.location_index AND s.age_group=b.age_group AND s.date=b.date AND s.time=b.time WHERE b.status='confirmed' ORDER BY b.date, b.time").all();
-      return json(res, 200, rows.map(row => { const booking=JSON.parse(row.booking_json); return { ...booking, elective:booking.elective||row.scheduled_elective||'', teacher:booking.teacher||row.scheduled_teacher||'', id:row.id, createdAt:row.created_at }; }));
+      const list = rows.map(row => { const booking=JSON.parse(row.booking_json); return { ...booking, elective:booking.elective||row.scheduled_elective||'', teacher:booking.teacher||row.scheduled_teacher||'', id:row.id, createdAt:row.created_at }; });
+      if (role === 'curator') return json(res, 200, list);
+      // Преподавателю — только имя ребёнка и «что отработать», без телефона и имени родителя.
+      return json(res, 200, list.map(b => ({ loc: b.loc, age: b.age, date: b.date, time: b.time, elective: b.elective, teacher: b.teacher,
+        child: b.child, makeup: b.makeup ? { topic: b.makeup.topic || '', groupTitle: b.makeup.groupTitle || '' } : undefined })));
     }
 
     if (req.method === 'POST' && path === '/api/bookings') {

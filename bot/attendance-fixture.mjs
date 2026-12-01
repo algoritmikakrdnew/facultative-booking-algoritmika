@@ -43,14 +43,20 @@ export function createFixture(now = new Date()) {
         if (k >= g.passed) return 'future';
         if (i === 3 && k < 2) return 'inactive'; // пришёл в группу позже
         if (k >= g.passed - tail) return 'absent';
+        if (i === 4 && (k === 3 || k === 5)) return 'absent'; // пропуски уроков без задач / с незагруженной таблицей
         const r = rnd();
         return r < 0.07 ? 'absent' : r < 0.1 ? 'confirmed-by-teacher' : 'present';
       });
       const tasks = g.lessons.map((l, k) => {
-        const total = 6 + (k % 4) * 2;
+        // У одного урока группы 900002 задач нет (проверка «нет данных по задачам»).
+        const total = g.id === 900002 && k === 3 ? 0 : 6 + (k % 4) * 2;
         const present = marks[k] === 'present' || marks[k] === 'confirmed-by-teacher';
-        const done = present ? Math.min(total, Math.round(total * skill * (0.6 + rnd() * 0.6))) : Math.round(total * rnd() * 0.2);
-        return { total, done, bonus: 2 };
+        // Пропуск без отметки: иногда ученик сам решил задачи дома (≈25 %), обычно — почти ничего.
+        const done = present ? Math.min(total, Math.round(total * skill * (0.6 + rnd() * 0.6)))
+          : rnd() < 0.25 ? Math.round(total * (0.6 + rnd() * 0.4)) : Math.round(total * rnd() * 0.2);
+        // Галочка «отработано» в таблице задач: всегда у статуса confirmed-by-teacher, иногда — у обычного пропуска.
+        const checked = marks[k] === 'confirmed-by-teacher' || (marks[k] === 'absent' && rnd() < 0.15);
+        return { total, done, bonus: 2, checked };
       });
       return { id, name, age: 8 + ((id + i) % 7), parent: `${SURNAMES[(id + i) % SURNAMES.length]}а Мама ${i + 1}`,
         phone: `+7 (900) 000-${String(10 + (id % 90)).padStart(2, '0')}-${String(10 + i).padStart(2, '0')}`, marks, tasks };
@@ -83,7 +89,8 @@ export function createFixture(now = new Date()) {
       const task = (name, total, done) => `<div class="lessons-table__task"><div class="lessons-table__task-progress"><div class="lessons-table__track-name">${name}</div>`
         + `<div class="lessons-table__flex"><div class="lessons-table__levels">${levels(total, done)}</div></div></div></div>`;
       const half = Math.floor(t.total / 2), doneA = Math.min(half, t.done);
-      return `<tr class="lessons-table__tr"><td class="lessons-table__meta-td"><div class="lessons-table__meta-name"><a href="/student/update/${s.id}">${esc(s.name)}</a></div></td>`
+      return `<tr class="lessons-table__tr"><td class="lessons-table__meta-td"><div class="lessons-table__meta-name"><a href="/student/update/${s.id}">${esc(s.name)}</a></div>`
+        + `<label class="lessons-table__confirm"><input type="checkbox" name="confirmedByTeacher" value="1"${t.checked ? ' checked' : ''}> Отработано</label></td>`
         + `<td class="lessons-table__levels-td">${task('Задачи урока (трек 1)', half, doneA)}${task('Бонус: дополнительная задача (трек 1)', t.bonus, 1)}`
         + `${task('Проверь себя (трек 1)', t.total - half, t.done - doneA)}</td></tr>`;
     });
@@ -122,6 +129,8 @@ export function createFixture(now = new Date()) {
     if (url.pathname === '/group/default/stats') {
       const id = Number(p.get('groupLessonId'));
       const g = GROUPS.find(x => x.lessons.some(l => l.id === id));
+      // Таблица 6-го урока группы 900003 «не загружается» (проверка: выгрузка не падает, урок — «нет данных»).
+      if (g.id === 900003 && id === 900003 * 100 + 6) throw new Error('Backoffice ответил 502 на /group/default/stats');
       return statsHtml(g, g.lessons.findIndex(l => l.id === id));
     }
     throw new Error('Backoffice ответил 404 на ' + url.pathname);
