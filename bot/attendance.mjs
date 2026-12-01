@@ -57,6 +57,15 @@ export async function initAttendance(database, { onState } = {}) {
       lessons_passed INTEGER NOT NULL DEFAULT 0, lessons_total INTEGER NOT NULL DEFAULT 0, data_json TEXT NOT NULL,
       PRIMARY KEY (run_id, group_id, student_id)
     );
+    -- Предложения педагогов «на отработку». status: open — ждёт куратора; done — ученик записан (booking_id);
+    -- rejected — куратор отклонил; withdrawn — педагог отозвал.
+    CREATE TABLE IF NOT EXISTS makeup_proposals (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, student_id INTEGER NOT NULL, group_id INTEGER NOT NULL, student_name TEXT NOT NULL,
+      group_title TEXT NOT NULL DEFAULT '', city TEXT NOT NULL DEFAULT '', teacher TEXT NOT NULL, kind TEXT NOT NULL, lesson_id INTEGER,
+      topic TEXT NOT NULL DEFAULT '', comment TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'open', booking_id TEXT,
+      created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS makeup_proposals_student ON makeup_proposals (group_id, student_id, status);
   `);
   // Если сервер перезапустился посреди выгрузки, незавершённый снимок не показываем.
   for (const run of db.prepare("SELECT id FROM bo_sync_runs WHERE status = 'running'").all()) {
@@ -235,14 +244,19 @@ async function syncGroup(client, run, group, insert) {
   }
   const stats = new Map();
   await Promise.all(passed.map(async lesson => {
-    stats.set(lesson.id, parseLessonStats(await client.html(`/group/default/stats?groupLessonId=${lesson.id}`)));
+    try {
+      stats.set(lesson.id, parseLessonStats(await client.html(`/group/default/stats?groupLessonId=${lesson.id}`)));
+    } catch (error) {
+      // Сессия истекла или выгрузку остановили — прерываем всё; иначе урок помечается «нет данных по задачам».
+      if (error instanceof BoAuthError || run.cancelled) throw error;
+      stats.set(lesson.id, null);
+      run.statsFailed++;
+    }
   }));
   const teacher = info.teacher?.name || info.teachers?.[0]?.name || group.teacher || '';
   for (const s of students) {
+    // Серия пропусков считается по посещаемости (колонки absence_streak у технического аккаунта в списке /student нет).
     const summary = summarizeStudent({ studentId: s.id, lessons, attendance: attendance.get(Number(s.id)), stats });
-    const listed = run.streaks.get(`${s.id}:${group.id}`);
-    // Серия пропусков из списка учеников backoffice — та же, что в фильтрах «пропустили 1 / 2+ урока».
-    if (Number.isInteger(listed)) summary.streak = listed;
     // Офис ученика — его собственный (в общей группе могут быть дети разных наших офисов).
     const branch = BRANCHES.find(b => b.id === Number(s.branch?.id)) || group.branch;
     insert.run(run.id, branch.id, branch.city, group.id, String(info.title || group.title || ''), String(info.venue?.title || ''),
@@ -261,7 +275,6 @@ async function runSync(run) {
     for (const branch of BRANCHES) {
       const listed = await pagesOf(client, `/student?${STUDENT_FILTER}&StudentSearch[branchId]=${branch.id}`, parseStudentList);
       for (const row of listed) {
-        run.streaks.set(`${row.studentId}:${row.groupId}`, row.absenceStreak);
         if (!groups.has(row.groupId)) groups.set(row.groupId, { id: row.groupId, branch, fromStudentList: true });
       }
       for (const row of await pagesOf(client, `/group?GroupSearch[branch]=${branch.id}&${GROUP_FILTER}`, parseGroupList)) {
@@ -279,8 +292,10 @@ async function runSync(run) {
       setProgress(run, { done: run.done + 1 });
     }
     client.saveCookies();
-    db.prepare("UPDATE bo_sync_runs SET status = 'ok', finished_at = ?, students = ?, groups = ?, stage = 'Готово', requests = ? WHERE id = ?")
-      .run(new Date().toISOString(), students, groupsWithStudents, run.requests, run.id);
+    db.prepare("UPDATE bo_sync_runs SET status = 'ok', finished_at = ?, students = ?, groups = ?, stage = 'Готово', requests = ?, message = ? WHERE id = ?")
+      .run(new Date().toISOString(), students, groupsWithStudents, run.requests,
+        run.statsFailed ? `Не загрузились таблицы задач уроков: ${run.statsFailed}` : '', run.id);
+    if (run.statsFailed) console.log(`Backoffice: выгрузка #${run.id} — не загрузились таблицы задач уроков: ${run.statsFailed}`);
     setMeta('bo_auth_state', 'ok');
     pruneRuns();
     console.log(`Backoffice: выгрузка #${run.id} готова — групп ${groupsWithStudents}, учеников ${students}, запросов ${run.requests}`);
@@ -312,7 +327,7 @@ export function startSync(trigger) {
   if (!hasSession()) return { started: false, reason: 'no_session' };
   const id = Number(db.prepare("INSERT INTO bo_sync_runs (trigger, started_at, status, stage) VALUES (?, ?, 'running', 'Подготовка')")
     .run(trigger, new Date().toISOString()).lastInsertRowid);
-  current = { id, done: 0, total: 0, stage: 'Подготовка', requests: 0, streaks: new Map(), cancelled: false };
+  current = { id, done: 0, total: 0, stage: 'Подготовка', requests: 0, statsFailed: 0, cancelled: false };
   const run = current;
   runSync(run).catch(error => {
     console.error('Backoffice: сбой выгрузки:', error.message);
@@ -335,7 +350,7 @@ export function syncStatus() {
     authState: hasSession() ? authState : 'none',
     account: fixture ? 'Тестовый куратор' : meta('bo_account') || '',
     connectedAt: meta('bo_connected_at'),
-    lastOk: ok ? { id: ok.id, finishedAt: ok.finished_at, students: ok.students, groups: ok.groups } : null,
+    lastOk: ok ? { id: ok.id, finishedAt: ok.finished_at, students: ok.students, groups: ok.groups, warning: ok.message || '' } : null,
     running: current ? { id: current.id, done: current.done, total: current.total, stage: current.stage, requests: current.requests } : null,
     lastError: last && ['error', 'auth'].includes(last.status) ? { at: last.finished_at, message: last.message, status: last.status } : null,
     threshold: getThreshold(),

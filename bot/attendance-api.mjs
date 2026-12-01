@@ -1,6 +1,7 @@
 // API раздела «Отработки»: подключение backoffice, выгрузка, список учеников и запись на отработку.
-import { BRANCHES, forgetSession, getThreshold, lastOkRun, setThreshold, startSync, syncStatus } from './attendance.mjs';
+import { BO_ORIGIN, BRANCHES, forgetSession, getThreshold, lastOkRun, setThreshold, startSync, syncStatus } from './attendance.mjs';
 import { loginState, nextFrame, sendInput, startLogin, stopLogin } from './bo-login.mjs';
+import { MAKEUP_STATUS, makeupStatus } from './bo-parse.mjs';
 
 const lower = s => String(s || '').toLocaleLowerCase('ru').replace(/ё/g, 'е');
 const words = s => lower(s).replace(/[^a-zа-я0-9\s-]/g, ' ').split(/\s+/).filter(Boolean);
@@ -65,18 +66,112 @@ async function readObject(readBody, req) {
 }
 
 const shortDate = date => date ? `${date.slice(8, 10)}.${date.slice(5, 7)}` : '';
+const fullDate = date => date ? `${date.slice(8, 10)}.${date.slice(5, 7)}.${date.slice(0, 4)}` : '';
+// Убираем управляющие символы из текста, который вводит человек.
+const cleanInput = (value, max) => String(value ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
 
-// Что отработать: сначала последние пропущенные уроки (без отметки «отработано»), затем уроки с малым % задач.
-export function makeupTopic(s) {
-  const missed = s.streakMissed.filter(m => !m.workedOff);
+// Пропущенный урок со статусом отработки. Старые снимки (до проверки отработки) не знают задач — «нет данных».
+export function withMakeupStatus(m, threshold) {
+  const marked = m.marked ?? !!m.workedOff;
+  return { ...m, marked, status: makeupStatus({ ...m, marked }, threshold) };
+}
+
+// Что отработать: последние пропущенные уроки, отработка которых не подтверждена задачами, затем уроки с малым % задач.
+export function makeupTopic(s, threshold = 50) {
+  const missed = (s.missed || []).map(m => m.status ? m : withMakeupStatus(m, threshold)).filter(m => m.status !== 'confirmed').slice(-3);
   if (missed.length) return 'Пропущен урок: ' + missed.map(m => `«${m.title}» (${shortDate(m.date)})`).join(', ');
   if (s.lowRecent.length) return 'Мало решено задач: ' + s.lowRecent.map(l => `«${l.title}» — ${Math.round(l.percent)}%`).join(', ');
   return '';
 }
 
+// Телефон для таблицы: +7 (XXX) XXX-XX-XX; нераспознанный номер — как есть.
+export function formatPhone(value) {
+  const p = normalizePhone(value);
+  return p ? `+7 (${p.slice(2, 5)}) ${p.slice(5, 8)}-${p.slice(8, 10)}-${p.slice(10, 12)}` : String(value || '').trim();
+}
+
+// Ячейка CSV: всегда в кавычках, кавычки удваиваются. Значения, которые таблица приняла бы за формулу (= + - @),
+// начинаются с апострофа — Google Таблицы при импорте покажут их как текст (так телефон +7 … остаётся текстом).
+export function csvCell(value) {
+  let text = String(value ?? '');
+  if (/^[=+\-@\t\r]/.test(text)) text = "'" + text;
+  return '"' + text.replace(/"/g, '""') + '"';
+}
+
+const STATS_NOTE = { failed: 'таблица задач урока не загрузилась', absent: 'ученика нет в таблице задач урока', empty: 'у урока нет задач (бонусные не считаются)' };
+export const CSV_COLUMNS = ['Ученик', 'Ссылка на ученика', 'Группа', 'Ссылка на группу', 'Последнее посещение', 'Пропущенное занятие',
+  'Отработка отмечена', 'Выполнено заданий', 'Всего заданий', 'Выполнено %', 'Статус отработки', 'Родитель', 'Телефон', 'Комментарий'];
+
+// CSV для Google Таблиц: строка на каждый пропущенный урок (новые сверху); ученик без пропусков — одна строка.
+// UTF-8 с BOM, разделитель — запятая, перевод строки CRLF.
+export function buildMakeupCsv(students, threshold = 50) {
+  const lines = [CSV_COLUMNS];
+  for (const s of students) {
+    const base = [s.name, `${BO_ORIGIN}/student/update/${s.studentId}`, s.groupTitle, `${BO_ORIGIN}/group/view/${s.groupId}`,
+      s.lastPresent ? `${fullDate(s.lastPresent.date)} ${s.lastPresent.title}` : 'нет посещений'];
+    const extra = [
+      ...(s.booked || []).map(b => `Записан на отработку ${shortDate(b.date)} ${b.time}`),
+      ...(s.proposals || []).filter(p => p.status === 'open').map(p => `Предложил ${p.teacher}: ${p.topic}${p.comment ? ' — ' + p.comment : ''}`),
+    ];
+    const contact = [s.parent || '', formatPhone(s.phone)];
+    const missed = (s.missed || []).map(m => m.status ? m : withMakeupStatus(m, threshold)).slice().reverse();
+    if (!missed.length) {
+      lines.push([...base, '', '', '', '', '', 'нет пропусков', ...contact, extra.join('; ')]);
+      continue;
+    }
+    for (const m of missed) {
+      const hasData = m.status !== 'nodata';
+      const note = [hasData ? '' : STATS_NOTE[m.statsNote] || 'нет данных из прошлой выгрузки', ...extra].filter(Boolean).join('; ');
+      lines.push([...base, `${fullDate(m.date)} ${m.title}`, m.marked ? 'Да' : 'Нет', hasData ? m.done : '', hasData ? m.total : '',
+        hasData ? `${Math.round(m.done / m.total * 100)}%` : '', MAKEUP_STATUS[m.status], ...contact, note]);
+    }
+  }
+  return '﻿' + lines.map(row => row.map(csvCell).join(',')).join('\r\n') + '\r\n';
+}
+
+// Рейтинг педагогов: средний % решённых задач по их активным ученикам (только ученики с данными).
+// Педагоги, у которых меньше 3 учеников с данными, — внизу с пометкой «мало данных».
+export function teacherRating(students) {
+  const byTeacher = new Map();
+  for (const s of students) {
+    if (!s.teacher) continue;
+    const t = byTeacher.get(s.teacher) || { teacher: s.teacher, cities: new Set(), groups: new Set(), students: 0, withData: 0, sum: 0, lagging: 0 };
+    t.cities.add(s.city);
+    t.groups.add(s.groupId);
+    t.students++;
+    if (s.lagging) t.lagging++;
+    if (s.percent !== null && s.percent !== undefined) { t.withData++; t.sum += s.percent; }
+    byTeacher.set(s.teacher, t);
+  }
+  const rows = [...byTeacher.values()].map(t => ({ teacher: t.teacher, cities: [...t.cities].filter(Boolean).sort(), groups: t.groups.size,
+    students: t.students, withData: t.withData, lagging: t.lagging,
+    avg: t.withData ? Math.round(t.sum / t.withData * 10) / 10 : null, fewData: t.withData < 3 }));
+  return rows.sort((a, b) => Number(a.fewData) - Number(b.fewData) || (b.avg ?? -1) - (a.avg ?? -1) || a.teacher.localeCompare(b.teacher, 'ru'));
+}
+
+// Ученик для кабинета преподавателя: только учебные данные — без телефона, имени родителя и служебных полей.
+export function teacherStudent(s) {
+  return {
+    key: s.key, studentId: s.studentId, groupId: s.groupId, name: s.name, age: s.age, city: s.city, groupTitle: s.groupTitle,
+    course: s.course, venue: s.venue, isOnline: s.isOnline, lessonsPassed: s.lessonsPassed, lessonsTotal: s.lessonsTotal,
+    attended: s.attended, streak: s.streak, lastPresent: s.lastPresent, percent: s.percent, done: s.done, total: s.total,
+    groupAvg: s.groupAvg, lagging: s.lagging, topic: s.topic,
+    missed: s.missed.map(m => ({ id: m.id, title: m.title, date: m.date, marked: m.marked, done: m.done, total: m.total, percent: m.percent, status: m.status })),
+    low: s.low.map(l => ({ id: l.id, title: l.title, date: l.date, percent: l.percent })),
+    lowRecent: s.lowRecent.map(l => ({ id: l.id, title: l.title, date: l.date, percent: l.percent })),
+    booked: s.booked.map(b => ({ loc: b.loc, date: b.date, time: b.time, teacher: b.teacher, topic: b.topic })),
+    proposals: (s.proposals || []).map(p => ({ id: p.id, kind: p.kind, lessonId: p.lessonId, topic: p.topic, comment: p.comment,
+      status: p.status, teacher: p.teacher, createdAt: p.createdAt })),
+  };
+}
+
+const proposalJson = row => ({ id: row.id, key: `${row.group_id}:${row.student_id}`, studentId: row.student_id, groupId: row.group_id,
+  name: row.student_name, groupTitle: row.group_title, city: row.city, teacher: row.teacher, kind: row.kind, lessonId: row.lesson_id,
+  topic: row.topic, comment: row.comment, status: row.status, bookingId: row.booking_id, createdAt: row.created_at, updatedAt: row.updated_at });
+
 function snapshot(db) {
   const run = lastOkRun();
-  if (!run) return { run: null, students: [], unmatched: [] };
+  if (!run) return { run: null, students: [], unmatched: [], proposals: [] };
   const threshold = getThreshold();
   const teachers = db.prepare('SELECT name FROM teachers').all().map(r => r.name);
   const venues = db.prepare('SELECT * FROM venues').all();
@@ -104,6 +199,8 @@ function snapshot(db) {
     }
     const lessons = d.lessons || [];
     const low = lessons.filter(l => l.status === 'present' && l.percent !== null && l.percent < threshold);
+    const missed = (d.missed || []).map(m => withMakeupStatus(m, threshold));
+    const statusById = new Map(missed.map(m => [m.id, m]));
     const lastFour = new Set(lessons.slice(-4).map(l => l.n));
     const lowRecent = low.filter(l => lastFour.has(l.n));
     if (d.percent !== null) {
@@ -117,18 +214,41 @@ function snapshot(db) {
       city: row.city, branchId: row.branch_id, groupTitle: row.group_title, venue: row.venue, isOnline: !!row.is_online,
       venueLoc: matchVenue(row.venue, !!row.is_online, venues), teacherBo: row.teacher_bo, teacher: match.name, teacherSource: match.source,
       course: row.course, lessonsPassed: row.lessons_passed, lessonsTotal: row.lessons_total, attended: d.attended,
-      streak: d.streak, streakMissed: d.streakMissed || [], missed: d.missed || [], lastPresent: d.lastPresent,
+      streak: d.streak, streakMissed: (d.streakMissed || []).map(m => statusById.get(m.id) || withMakeupStatus(m, threshold)), missed,
+      makeupPending: missed.filter(m => m.status !== 'confirmed').length, lastPresent: d.lastPresent,
       percent: d.percent, done: d.done, total: d.total, low, lowRecent, lessons,
       lagging: (d.percent !== null && d.percent < threshold) || lowRecent.length > 0,
       parent: row.parent_name, phone: row.phone, booked: booked.get(`${row.group_id}:${row.student_id}`) || [],
     };
   });
+  // Предложения педагогов «на отработку»: открытые и решённые за последние 30 дней.
+  const since = new Date(Date.now() - 30 * 86_400_000).toISOString();
+  const proposals = db.prepare(`SELECT * FROM makeup_proposals WHERE status = 'open' OR updated_at >= ? ORDER BY id`).all(since).map(proposalJson);
+  const proposalsByKey = new Map();
+  for (const p of proposals) {
+    if (!proposalsByKey.has(p.key)) proposalsByKey.set(p.key, []);
+    proposalsByKey.get(p.key).push(p);
+  }
   for (const s of students) {
     const g = groupPercents.get(s.groupId) || [];
     s.groupAvg = g.length ? Math.round(g.reduce((a, b) => a + b, 0) / g.length * 10) / 10 : null;
-    s.topic = makeupTopic(s);
+    s.topic = makeupTopic(s, threshold);
+    s.proposals = proposalsByKey.get(s.key) || [];
   }
-  return { run, students, unmatched: [...unmatched.values()].map(u => ({ ...u, groups: [...u.groups] })) };
+  return { run, students, proposals, unmatched: [...unmatched.values()].map(u => ({ ...u, groups: [...u.groups] })) };
+}
+
+// Тема предложения педагога: из пропущенного урока или урока с низким % (берётся из выгрузки, не из запроса).
+function proposalTopic(s, kind, lessonId, threshold) {
+  if (kind === 'missed') {
+    const m = s.missed.find(x => x.id === lessonId);
+    return m ? `Пропущен урок: «${m.title}» (${shortDate(m.date)})${m.status === 'nodata' ? '' : `, решено ${m.done} из ${m.total}`}` : null;
+  }
+  if (kind === 'low') {
+    const l = s.lessons.find(x => x.id === lessonId && x.status === 'present' && x.percent !== null && x.percent < threshold);
+    return l ? `Мало решено задач: «${l.title}» — ${Math.round(l.percent)}%` : null;
+  }
+  return kind === 'other' ? 'Другое' : null;
 }
 
 export async function handleAttendanceApi(req, res, path, { db, json, readBody, needsRole, insertCuratorBooking }) {
@@ -184,9 +304,88 @@ export async function handleAttendanceApi(req, res, path, { db, json, readBody, 
 
   if (req.method === 'GET' && path === '/api/attendance/students') {
     if (!needsRole(req, res, ['curator'])) return;
-    const { run, students, unmatched } = snapshot(db);
+    const { run, students, unmatched, proposals } = snapshot(db);
+    const keys = new Set(students.map(s => s.key));
     return json(res, 200, { run: run && { id: run.id, finishedAt: run.finished_at }, threshold: getThreshold(),
-      branches: BRANCHES, students, unmatched });
+      branches: BRANCHES, students, unmatched, makeupStatuses: MAKEUP_STATUS,
+      proposals: proposals.filter(p => p.status === 'open').map(p => ({ ...p, inSnapshot: keys.has(p.key) })) });
+  }
+
+  // CSV для Google Таблиц по списку, который куратор видит на вкладке (ключи «группа:ученик»).
+  if (req.method === 'POST' && path === '/api/attendance/export') {
+    if (!needsRole(req, res, ['curator'])) return;
+    const body = await readObject(readBody, req);
+    if (!body || !Array.isArray(body.keys) || body.keys.length > 20000 || !body.keys.every(k => typeof k === 'string' && /^\d{1,12}:\d{1,12}$/.test(k))) {
+      return json(res, 400, { error: 'Неверный запрос' });
+    }
+    const { students } = snapshot(db);
+    const byKey = new Map(students.map(s => [s.key, s]));
+    const list = [...new Set(body.keys)].map(k => byKey.get(k)).filter(Boolean);
+    const csv = buildMakeupCsv(list, getThreshold());
+    res.writeHead(200, { 'content-type': 'text/csv; charset=utf-8', 'cache-control': 'no-store',
+      'content-disposition': `attachment; filename="otrabotki-${moscowDate()}.csv"` });
+    return res.end(csv);
+  }
+
+  // Рейтинг педагогов — видят куратор и преподаватели (только агрегаты, без учеников).
+  if (req.method === 'GET' && path === '/api/attendance/rating') {
+    if (!needsRole(req, res, ['curator', 'teacher'])) return;
+    const { run, students } = snapshot(db);
+    return json(res, 200, { run: run && { finishedAt: run.finished_at }, threshold: getThreshold(), rating: teacherRating(students) });
+  }
+
+  // Кабинет преподавателя «Мои ученики»: ученики его групп из последней выгрузки, без телефонов и родителей.
+  if (req.method === 'GET' && path === '/api/attendance/teacher') {
+    if (!needsRole(req, res, ['curator', 'teacher'])) return;
+    const name = cleanInput(query.get('name'), 80);
+    if (!name || !db.prepare('SELECT 1 FROM teachers WHERE name = ?').get(name)) return json(res, 404, { error: 'Выберите себя в списке преподавателей.' });
+    const { run, students } = snapshot(db);
+    return json(res, 200, { run: run && { finishedAt: run.finished_at }, threshold: getThreshold(), teacher: name,
+      makeupStatuses: MAKEUP_STATUS, students: students.filter(s => s.teacher === name).map(teacherStudent) });
+  }
+
+  // Преподаватель предлагает ученика на отработку: пропущенный урок, тема с низким % или другое (с комментарием).
+  if (req.method === 'POST' && path === '/api/attendance/proposals') {
+    if (!needsRole(req, res, ['curator', 'teacher'])) return;
+    const body = await readObject(readBody, req);
+    if (!body) return json(res, 400, { error: 'Неверный запрос' });
+    const teacher = cleanInput(body.teacher, 80);
+    const kind = ['missed', 'low', 'other'].includes(body.kind) ? body.kind : null;
+    const lessonId = kind === 'other' ? null : Number(body.lessonId);
+    const comment = cleanInput(body.comment, 300);
+    if (!teacher || !db.prepare('SELECT 1 FROM teachers WHERE name = ?').get(teacher)) return json(res, 400, { error: 'Выберите себя в списке преподавателей.' });
+    if (!kind || (kind !== 'other' && !Number.isSafeInteger(lessonId))) return json(res, 400, { error: 'Выберите пропущенный урок или тему.' });
+    if (kind === 'other' && !comment) return json(res, 400, { error: 'Напишите в комментарии, что отработать.' });
+    const threshold = getThreshold();
+    const { students } = snapshot(db);
+    const s = students.find(x => x.studentId === Number(body.studentId) && x.groupId === Number(body.groupId));
+    if (!s || s.teacher !== teacher) return json(res, 404, { error: 'Ученик не найден в ваших группах (по последней выгрузке).' });
+    const topic = proposalTopic(s, kind, lessonId, threshold);
+    if (!topic) return json(res, 400, { error: 'Этого урока нет среди пропусков или уроков с низким %. Обновите страницу.' });
+    const duplicate = db.prepare(`SELECT 1 FROM makeup_proposals WHERE status = 'open' AND student_id = ? AND group_id = ? AND kind = ? AND lesson_id IS ?`)
+      .get(s.studentId, s.groupId, kind, lessonId);
+    if (duplicate && kind !== 'other') return json(res, 409, { error: 'Этот урок уже предложен — ждёт решения куратора.' });
+    if (db.prepare(`SELECT COUNT(*) AS n FROM makeup_proposals WHERE status = 'open' AND teacher = ?`).get(teacher).n >= 300) {
+      return json(res, 429, { error: 'Слишком много открытых предложений. Подождите, пока куратор их разберёт.' });
+    }
+    const now = new Date().toISOString();
+    const id = Number(db.prepare(`INSERT INTO makeup_proposals (student_id, group_id, student_name, group_title, city, teacher, kind, lesson_id, topic, comment, status, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)`).run(s.studentId, s.groupId, s.name, s.groupTitle, s.city, teacher, kind, lessonId, topic, comment, now, now).lastInsertRowid);
+    return json(res, 201, { id, topic, status: 'open' });
+  }
+
+  // Куратор отклоняет предложение; преподаватель может отозвать своё открытое предложение.
+  if (req.method === 'POST' && (path === '/api/attendance/proposals/reject' || path === '/api/attendance/proposals/withdraw')) {
+    const reject = path.endsWith('/reject');
+    if (!needsRole(req, res, reject ? ['curator'] : ['curator', 'teacher'])) return;
+    const body = await readObject(readBody, req);
+    const id = Number(body?.id);
+    if (!body || !Number.isSafeInteger(id)) return json(res, 400, { error: 'Неверный запрос' });
+    const row = db.prepare('SELECT * FROM makeup_proposals WHERE id = ?').get(id);
+    if (!row || row.status !== 'open') return json(res, 404, { error: 'Предложение не найдено или уже разобрано.' });
+    if (!reject && row.teacher !== cleanInput(body.teacher, 80)) return json(res, 403, { error: 'Отозвать можно только своё предложение.' });
+    db.prepare('UPDATE makeup_proposals SET status = ?, updated_at = ? WHERE id = ?').run(reject ? 'rejected' : 'withdrawn', new Date().toISOString(), id);
+    return json(res, 200, { id, status: reject ? 'rejected' : 'withdrawn' });
   }
 
   // Запись выбранных учеников на свободный слот факультатива с пометкой «что отработать».
@@ -213,6 +412,11 @@ export async function handleAttendanceApi(req, res, path, { db, json, readBody, 
       const result = insertCuratorBooking({ loc, age: body.age, date: body.date, time: body.time,
         parent: s.parent || 'Родитель не указан', child: s.name, phone: normalizePhone(s.phone) || s.phone || '',
         extra: { makeup: { studentId: s.studentId, groupId: s.groupId, groupTitle: s.groupTitle, topic } } });
+      if (!result.error) {
+        // Открытые предложения педагогов по этому ученику выполнены — он записан на отработку.
+        db.prepare(`UPDATE makeup_proposals SET status = 'done', booking_id = ?, updated_at = ? WHERE status = 'open' AND student_id = ? AND group_id = ?`)
+          .run(result.booking.id, new Date().toISOString(), s.studentId, s.groupId);
+      }
       results.push(result.error ? { studentId: s.studentId, name: s.name, error: result.error } : { studentId: s.studentId, name: s.name, id: result.booking.id });
     }
     const saved = results.filter(r => r.id).length;

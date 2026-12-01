@@ -52,6 +52,7 @@ export function parseGroupList(html) {
 
 // Фрагмент /group/default/stats?groupLessonId=… — таблица lessons-table: строка на ученика, блоки заданий по трекам.
 // Решённый уровень — lessons-table__level--green. Задачи «Бонус…» не считаем.
+// confirmed — отметка педагога «отработано» (input[name="confirmedByTeacher"] с checked); null, если поля в строке нет.
 export function parseLessonStats(html) {
   const result = new Map();
   const parts = String(html).split(/<tr\b[^>]*\blessons-table__tr\b[^>]*>/).slice(1);
@@ -66,7 +67,8 @@ export function parseLessonStats(html) {
       total += (task.match(/class="lessons-table__level[\s"]/g) || []).length;
       done += (task.match(/lessons-table__level--green/g) || []).length;
     }
-    result.set(studentId, { done, total });
+    const input = row.match(/<input\b[^>]*\bname=["']confirmedByTeacher["'][^>]*>/i)?.[0];
+    result.set(studentId, { done, total, confirmed: input ? /\schecked(?=[\s=/>]|$)/i.test(input) : null });
   }
   return result;
 }
@@ -75,7 +77,7 @@ export const pct = (done, total) => total ? Math.round(done / total * 1000) / 10
 
 // Итог по ученику. lessons — занятия группы по порядку (id, title, date, passed);
 // attendance — статусы из /api/v1/stats/default/attendance в том же порядке;
-// stats — Map(groupLessonId → Map(studentId → {done,total})).
+// stats — Map(groupLessonId → Map(studentId → {done,total,confirmed})); null вместо Map — таблица урока не загрузилась.
 export function summarizeStudent({ studentId, lessons, attendance, stats, threshold = 50 }) {
   const used = new Set();
   const statusByLesson = new Map();
@@ -91,16 +93,22 @@ export function summarizeStudent({ studentId, lessons, attendance, stats, thresh
     if (!lesson.passed) continue;
     const status = statusByLesson.get(lesson.id) || 'unknown';
     if (status === 'inactive' || status === 'future') continue; // ученика ещё не было в группе
-    const s = stats.get(lesson.id)?.get(studentId);
+    const table = stats.get(lesson.id);
+    const s = table?.get(studentId);
     perLesson.push({ id: lesson.id, n: lesson.number, title: lesson.title, date: lesson.date, status,
-      done: s?.done ?? null, total: s?.total ?? null, percent: s ? pct(s.done, s.total) : null });
+      done: s?.done ?? null, total: s?.total ?? null, percent: s ? pct(s.done, s.total) : null,
+      // Отметка педагога: статус посещаемости «отработано» или галочка в таблице задач урока.
+      marked: status === 'confirmed-by-teacher' || s?.confirmed === true,
+      statsNote: !table ? 'failed' : !s ? 'absent' : !s.total ? 'empty' : '' });
   }
   const visited = perLesson.filter(l => ['present', 'absent', 'confirmed-by-teacher'].includes(l.status));
   let streak = 0;
   for (let i = visited.length - 1; i >= 0 && visited[i].status !== 'present'; i--) streak++;
-  const missed = perLesson.filter(l => l.status === 'absent' || l.status === 'confirmed-by-teacher')
-    .map(l => ({ id: l.id, title: l.title, date: l.date, workedOff: l.status === 'confirmed-by-teacher' }));
-  const streakMissed = visited.slice(visited.length - streak).map(l => ({ id: l.id, title: l.title, date: l.date, workedOff: l.status === 'confirmed-by-teacher' }));
+  // Пропущенный урок с данными для проверки отработки (статус считается при показе — порог может меняться).
+  const missedInfo = l => ({ id: l.id, title: l.title, date: l.date, workedOff: l.status === 'confirmed-by-teacher',
+    marked: l.marked, done: l.done, total: l.total, percent: l.percent, statsNote: l.statsNote });
+  const missed = perLesson.filter(l => l.status === 'absent' || l.status === 'confirmed-by-teacher').map(missedInfo);
+  const streakMissed = visited.slice(visited.length - streak).map(missedInfo);
   const lastPresent = [...perLesson].reverse().find(l => l.status === 'present');
   // % задач — только по урокам, где ученик присутствовал: пропуски учитываются отдельно (серия и список пропусков).
   const counted = perLesson.filter(l => l.status === 'present' && l.total);
@@ -111,8 +119,24 @@ export function summarizeStudent({ studentId, lessons, attendance, stats, thresh
     attended: perLesson.filter(l => l.status === 'present').length,
     streak, streakMissed, missed, lastPresent: lastPresent ? { title: lastPresent.title, date: lastPresent.date } : null,
     done, total, percent: pct(done, total), low,
-    lessons: perLesson.map(l => ({ n: l.n, title: l.title, date: l.date, status: l.status, percent: l.percent })),
+    lessons: perLesson.map(l => ({ id: l.id, n: l.n, title: l.title, date: l.date, status: l.status, percent: l.percent })),
   };
+}
+
+// Статус отработки пропущенного урока. threshold — тот же порог «низкого» %, что на вкладке (по умолчанию 50).
+// Нет задач у урока или таблица не загрузилась — «нет данных», а не 0 %.
+export const MAKEUP_STATUS = {
+  confirmed: 'Отработка подтверждена задачами',
+  mismatch: 'Расхождение: отметка есть, задач мало/не решены',
+  self: 'Возможна самостоятельная работа',
+  not_done: 'Не отработано',
+  nodata: 'Нет данных по задачам',
+};
+export function makeupStatus(m, threshold = 50) {
+  if (!m || !Number.isFinite(m.total) || m.total <= 0 || !Number.isFinite(m.done)) return 'nodata';
+  const solved = m.done / m.total * 100 >= threshold;
+  if (m.marked) return solved ? 'confirmed' : 'mismatch';
+  return solved ? 'self' : 'not_done';
 }
 
 // Занятия группы из /api/v2/group/lesson/index.

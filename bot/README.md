@@ -26,6 +26,11 @@ node --env-file=.env server.mjs
 - `GET /api/attendance/students` — последний снимок учеников с пропусками и % задач (куратор);
 - `POST /api/attendance/book` — записать отмеченных учеников в слот с пометкой «что отработать» (куратор);
 - `PUT /api/attendance/settings` — порог «низкого» % задач (куратор);
+- `POST /api/attendance/export` — CSV для Google Таблиц по списку ключей `группа:ученик` (куратор);
+- `GET /api/attendance/rating` — рейтинг педагогов (куратор, преподаватель);
+- `GET /api/attendance/teacher?name=` — «Мои ученики» без телефонов и родителей (куратор, преподаватель);
+- `POST /api/attendance/proposals` — предложить ученика на отработку; `POST /api/attendance/proposals/withdraw` — отозвать своё (преподаватель); `POST /api/attendance/proposals/reject` — отклонить (куратор);
+- `GET /api/bookings` преподавателю отдаёт записи без телефона и имени родителя (с «что отработать»);
 - `POST /api/bo/login/start|stop|input`, `GET /api/bo/login/frame` — окно входа в backoffice (куратор).
 
 Подробности про backoffice и установку Chromium — в корневом README, раздел «Отработки».
