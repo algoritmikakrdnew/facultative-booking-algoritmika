@@ -37,7 +37,14 @@ export function matchTeacher(boName, groupTitle, teachers) {
   const w = words(boName);
   if (w.length >= 2) {
     const found = dict.find(t => key(t.w) === key(w) || key(t.w) === key([w[1], w[0]]));
-    return found ? { name: found.name, source: 'teacher' } : { name: '', source: 'unmatched' };
+    if (found) return { name: found.name, source: 'teacher' };
+    // «Тимохин Д» / «Д Тимохин» — фамилия и первая буква имени, если такой педагог в справочнике один.
+    const [surname, initial] = w[1].length === 1 ? [w[0], w[1]] : w[0].length === 1 ? [w[1], w[0]] : [];
+    if (surname) {
+      const hits = dict.filter(t => t.w[0] === surname && t.w[1]?.[0] === initial);
+      if (hits.length === 1) return { name: hits[0].name, source: 'teacher' };
+    }
+    return { name: '', source: 'unmatched' };
   }
   const tw = words(groupTitle);
   for (let i = tw.length - 2; i >= 0; i--) {
@@ -47,6 +54,10 @@ export function matchTeacher(boName, groupTitle, teachers) {
   }
   return { name: '', source: 'none' };
 }
+
+// Общая онлайн-группа из Общего бэкофиса (в ней учатся дети разных франчайзи, ведёт педагог партнёра):
+// онлайн и в названии есть «общ» («11 ps1 общ сб 9-00 МСК»).
+export const isSharedGroup = (title, isOnline) => !!isOnline && /(^|[^а-я])общ/.test(lower(title));
 
 export function normalizePhone(value) {
   let digits = String(value || '').replace(/\D/g, '');
@@ -171,7 +182,7 @@ const proposalJson = row => ({ id: row.id, key: `${row.group_id}:${row.student_i
 
 function snapshot(db) {
   const run = lastOkRun();
-  if (!run) return { run: null, students: [], unmatched: [], proposals: [] };
+  if (!run) return { run: null, students: [], unmatched: [], partner: [], proposals: [] };
   const threshold = getThreshold();
   const teachers = db.prepare('SELECT name FROM teachers').all().map(r => r.name);
   const venues = db.prepare('SELECT * FROM venues').all();
@@ -188,10 +199,17 @@ function snapshot(db) {
   const rows = db.prepare('SELECT * FROM bo_students WHERE run_id = ? ORDER BY city, group_title, student_name').all(run.id);
   const groupPercents = new Map();
   const unmatched = new Map();
+  const partner = new Map();
   const students = rows.map(row => {
     const d = JSON.parse(row.data_json);
     const match = matchTeacher(row.teacher_bo, row.group_title, teachers);
-    if (!match.name) {
+    if (!match.name && isSharedGroup(row.group_title, row.is_online)) {
+      match.source = 'partner';
+      const label = row.teacher_bo || 'педагог не указан';
+      const u = partner.get(label) || { teacherBo: row.teacher_bo, label, groups: new Set(), city: row.city };
+      u.groups.add(row.group_title);
+      partner.set(label, u);
+    } else if (!match.name) {
       const label = row.teacher_bo || `не указан (группа «${row.group_title}»)`;
       const u = unmatched.get(label) || { teacherBo: row.teacher_bo, label, groups: new Set(), city: row.city };
       u.groups.add(row.group_title);
@@ -235,7 +253,8 @@ function snapshot(db) {
     s.topic = makeupTopic(s, threshold);
     s.proposals = proposalsByKey.get(s.key) || [];
   }
-  return { run, students, proposals, unmatched: [...unmatched.values()].map(u => ({ ...u, groups: [...u.groups] })) };
+  const list = m => [...m.values()].map(u => ({ ...u, groups: [...u.groups] }));
+  return { run, students, proposals, unmatched: list(unmatched), partner: list(partner) };
 }
 
 // Тема предложения педагога: из пропущенного урока или урока с низким % (берётся из выгрузки, не из запроса).
@@ -304,10 +323,10 @@ export async function handleAttendanceApi(req, res, path, { db, json, readBody, 
 
   if (req.method === 'GET' && path === '/api/attendance/students') {
     if (!needsRole(req, res, ['curator'])) return;
-    const { run, students, unmatched, proposals } = snapshot(db);
+    const { run, students, unmatched, partner, proposals } = snapshot(db);
     const keys = new Set(students.map(s => s.key));
     return json(res, 200, { run: run && { id: run.id, finishedAt: run.finished_at }, threshold: getThreshold(),
-      branches: BRANCHES, students, unmatched, makeupStatuses: MAKEUP_STATUS,
+      branches: BRANCHES, students, unmatched, partner, makeupStatuses: MAKEUP_STATUS,
       proposals: proposals.filter(p => p.status === 'open').map(p => ({ ...p, inSnapshot: keys.has(p.key) })) });
   }
 

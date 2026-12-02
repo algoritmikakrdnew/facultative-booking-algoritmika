@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MAKEUP_STATUS, makeupStatus, normalizeLessons, parseGroupList, parseLessonStats, parseStudentList, summarizeStudent } from '../bo-parse.mjs';
 import { createFixture } from '../attendance-fixture.mjs';
-import { buildMakeupCsv, csvCell, CSV_COLUMNS, formatPhone, makeupTopic, matchTeacher, normalizePhone, teacherRating, teacherStudent,
+import { buildMakeupCsv, isSharedGroup, csvCell, CSV_COLUMNS, formatPhone, makeupTopic, matchTeacher, normalizePhone, teacherRating, teacherStudent,
   venueCity, withMakeupStatus } from '../attendance-api.mjs';
 
 const fx = createFixture(new Date('2026-12-01T12:00:00Z'));
@@ -145,6 +145,13 @@ test('сопоставление педагогов, телефонов и го�
   assert.equal(matchTeacher('Журавлева Анна', '', teachers).name, 'Журавлёва Анна');
   assert.equal(matchTeacher('Дмитрий Тимохин', '', teachers).name, 'Тимохин Дмитрий');
   assert.equal(matchTeacher('Иванов Иван', '', teachers).source, 'unmatched');
+  assert.equal(matchTeacher('Тимохин Д', '', teachers).name, 'Тимохин Дмитрий');
+  assert.equal(matchTeacher('Д. Тимохин', '', teachers).name, 'Тимохин Дмитрий');
+  assert.equal(matchTeacher('Тимохин А', '', teachers).source, 'unmatched');
+  assert.equal(matchTeacher('Цой А', '', [...teachers, 'Цой Андрей', 'Цой Алина']).source, 'unmatched');
+  assert.equal(isSharedGroup('11 ps1 общ сб 9-00 МСК 26/27', 1), true);
+  assert.equal(isSharedGroup('7 PP2 общ. ВС 17:30', 1), true);
+  assert.equal(isSharedGroup('7 PP2 общ. ВС 17:30', 0), false);
   assert.equal(matchTeacher('', 'ККБ ГД ср 12:00 Вершинин Е', teachers).name, 'Вершинин Егор');
   assert.equal(normalizePhone('+7 (900) 123-45-67'), '+79001234567');
   assert.equal(normalizePhone('8 900 123 45 67'), '+79001234567');
