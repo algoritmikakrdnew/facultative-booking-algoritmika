@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MAKEUP_STATUS, makeupStatus, normalizeLessons, parseGroupList, parseLessonStats, parseStudentList, summarizeStudent } from '../bo-parse.mjs';
 import { createFixture } from '../attendance-fixture.mjs';
-import { buildMakeupCsv, isSharedGroup, csvCell, CSV_COLUMNS, formatPhone, makeupTopic, matchTeacher, normalizePhone, teacherRating, teacherStudent,
+import { buildMakeupCsv, isSharedGroup, csvCell, CSV_COLUMNS, formatPhone, makeupTopic, matchTeacher, normalizePhone, teacherRating, teacherStudent, studentRating, attendancePercent, qualityScore,
   venueCity, withMakeupStatus } from '../attendance-api.mjs';
 
 const fx = createFixture(new Date('2026-12-01T12:00:00Z'));
@@ -137,6 +137,23 @@ test('рейтинг педагогов: средний % по ученикам 
   assert.deepEqual(r.map(x => [x.teacher, x.avg, x.fewData]), [['А', 70, false], ['В', 50.7, false], ['Б', 92.5, true]]);
   assert.deepEqual([r[0].students, r[0].withData, r[0].lagging], [4, 3, 1]);
   assert.deepEqual(r[1].cities, ['Краснодар', 'Санкт-Петербург']);
+});
+
+test('рейтинг учеников и балл качества: задачи 60% + посещаемость 40%', () => {
+  const L = (...st) => st.map((status, n) => ({ n, status }));
+  assert.equal(attendancePercent({ lessons: L('present', 'absent', 'present', 'present', 'inactive') }), 75);
+  assert.equal(attendancePercent({ lessons: [] }), null);
+  assert.equal(qualityScore(80, 50), 68);
+  assert.equal(qualityScore(80, null), 80);
+  const rows = [
+    student({ key: 'a', name: 'Аня', percent: 90, attended: 2, lessons: L('present', 'present') }),
+    student({ key: 'b', name: 'Боря', percent: 70, attended: 4, lessons: L('present', 'present', 'present', 'present') }),
+    student({ key: 'c', name: 'Вера', percent: 90, attended: 3, lessons: L('present', 'absent', 'present', 'present') }),
+    student({ key: 'd', name: 'Гена', percent: null, attended: 5 }),
+  ];
+  const r = studentRating(rows);
+  assert.deepEqual(r.map(x => [x.name, x.score, x.fewData]), [['Вера', 84, false], ['Боря', 82, false], ['Аня', 94, true]]);
+  assert.ok(!('phone' in r[0]) && !('parent' in r[0]));
 });
 
 test('сопоставление педагогов, телефонов и городов', () => {

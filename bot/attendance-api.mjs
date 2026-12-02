@@ -140,24 +140,53 @@ export function buildMakeupCsv(students, threshold = 50) {
   return '﻿' + lines.map(row => row.map(csvCell).join(',')).join('\r\n') + '\r\n';
 }
 
-// Рейтинг педагогов: средний % решённых задач по их активным ученикам (только ученики с данными).
-// Педагоги, у которых меньше 3 учеников с данными, — внизу с пометкой «мало данных».
+// Посещаемость ученика, %: присутствовал / (присутствовал + пропустил) по пройденным урокам.
+export function attendancePercent(s) {
+  const visited = (s.lessons || []).filter(l => ['present', 'absent', 'confirmed-by-teacher'].includes(l.status));
+  if (!visited.length) return null;
+  return Math.round(visited.filter(l => l.status === 'present').length / visited.length * 1000) / 10;
+}
+
+// Балл качества: 60% — решённые задачи, 40% — посещаемость. Если посещаемости нет — только задачи.
+const SCORE_TASKS = 0.6;
+export const qualityScore = (percent, attendance) => percent === null || percent === undefined ? null
+  : Math.round((attendance === null || attendance === undefined ? percent : percent * SCORE_TASKS + attendance * (1 - SCORE_TASKS)) * 10) / 10;
+const round1 = x => Math.round(x * 10) / 10;
+
+// Рейтинг педагогов: средний % решённых задач и средняя посещаемость их активных учеников (только ученики с данными),
+// место — по баллу качества. Педагоги, у которых меньше 3 учеников с данными, — внизу с пометкой «мало данных».
 export function teacherRating(students) {
   const byTeacher = new Map();
   for (const s of students) {
     if (!s.teacher) continue;
-    const t = byTeacher.get(s.teacher) || { teacher: s.teacher, cities: new Set(), groups: new Set(), students: 0, withData: 0, sum: 0, lagging: 0 };
+    const t = byTeacher.get(s.teacher) || { teacher: s.teacher, cities: new Set(), groups: new Set(), students: 0, withData: 0, sum: 0, lagging: 0, attSum: 0, attN: 0 };
     t.cities.add(s.city);
     t.groups.add(s.groupId);
     t.students++;
     if (s.lagging) t.lagging++;
     if (s.percent !== null && s.percent !== undefined) { t.withData++; t.sum += s.percent; }
+    const att = attendancePercent(s);
+    if (att !== null) { t.attN++; t.attSum += att; }
     byTeacher.set(s.teacher, t);
   }
-  const rows = [...byTeacher.values()].map(t => ({ teacher: t.teacher, cities: [...t.cities].filter(Boolean).sort(), groups: t.groups.size,
-    students: t.students, withData: t.withData, lagging: t.lagging,
-    avg: t.withData ? Math.round(t.sum / t.withData * 10) / 10 : null, fewData: t.withData < 3 }));
-  return rows.sort((a, b) => Number(a.fewData) - Number(b.fewData) || (b.avg ?? -1) - (a.avg ?? -1) || a.teacher.localeCompare(b.teacher, 'ru'));
+  const rows = [...byTeacher.values()].map(t => {
+    const avg = t.withData ? round1(t.sum / t.withData) : null, attendance = t.attN ? round1(t.attSum / t.attN) : null;
+    return { teacher: t.teacher, cities: [...t.cities].filter(Boolean).sort(), groups: t.groups.size,
+      students: t.students, withData: t.withData, lagging: t.lagging, avg, attendance, score: qualityScore(avg, attendance), fewData: t.withData < 3 };
+  });
+  return rows.sort((a, b) => Number(a.fewData) - Number(b.fewData) || (b.score ?? -1) - (a.score ?? -1) || a.teacher.localeCompare(b.teacher, 'ru'));
+}
+
+// Рейтинг учеников по успеваемости (только для куратора): балл = задачи 60% + посещаемость 40%.
+// Ученики, у которых меньше 3 уроков с отметкой о присутствии, — внизу с пометкой «мало данных».
+export function studentRating(students) {
+  return students.filter(s => s.percent !== null && s.percent !== undefined).map(s => {
+    const attendance = attendancePercent(s);
+    return { key: s.key, name: s.name, city: s.city, groupTitle: s.groupTitle, course: s.course, teacher: s.teacher || s.teacherBo || '',
+      age: s.age, percent: s.percent, done: s.done, total: s.total, attendance, score: qualityScore(s.percent, attendance),
+      lessonsPassed: s.lessonsPassed, fewData: (s.attended ?? 0) < 3 };
+  }).sort((a, b) => Number(a.fewData) - Number(b.fewData) || b.score - a.score || (b.attendance ?? -1) - (a.attendance ?? -1)
+    || a.name.localeCompare(b.name, 'ru'));
 }
 
 // Ученик для кабинета преподавателя: только учебные данные — без телефона, имени родителя и служебных полей.
@@ -351,6 +380,14 @@ export async function handleAttendanceApi(req, res, path, { db, json, readBody, 
     if (!needsRole(req, res, ['curator', 'teacher'])) return;
     const { run, students } = snapshot(db);
     return json(res, 200, { run: run && { finishedAt: run.finished_at }, threshold: getThreshold(), rating: teacherRating(students) });
+  }
+
+  // Вкладка «Рейтинги» — только куратор: ученики (с именами) и педагоги.
+  if (req.method === 'GET' && path === '/api/attendance/ratings') {
+    if (!needsRole(req, res, ['curator'])) return;
+    const { run, students } = snapshot(db);
+    return json(res, 200, { run: run && { finishedAt: run.finished_at }, threshold: getThreshold(),
+      teachers: teacherRating(students), students: studentRating(students), branches: BRANCHES });
   }
 
   // Кабинет преподавателя «Мои ученики»: ученики его групп из последней выгрузки, без телефонов и родителей.
