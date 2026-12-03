@@ -1,4 +1,4 @@
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 
 const API_BASE = (process.env.AMO_CHAT_API_BASE || 'https://amojo.amocrm.ru').replace(/\/$/, '');
 
@@ -118,6 +118,12 @@ export async function sendManagerMessageToChannel({ scopeId, rawBody, signature,
   if (platform !== channel.platform) return { accepted: true, status: 200, delivered: false };
   const subscriber = db.prepare('SELECT * FROM subscribers WHERE platform = ? AND external_user_id = ?').get(platform, externalUserId);
   if (!subscriber) return { accepted: true, status: 200, delivered: false };
-  await sendMessage(platform, subscriber.chat_id, text);
+  const sourceMessageId = message.id ? String(message.id) : null;
+  if (sourceMessageId && db.prepare(`SELECT 1 FROM inbox_messages WHERE platform=? AND external_user_id=? AND direction='outgoing' AND source_message_id=?`).get(platform, externalUserId, sourceMessageId)) {
+    return { accepted: true, status: 200, delivered: true, senderId, recipientId };
+  }
+  await sendMessage(platform, subscriber.chat_id, text, externalUserId);
+  db.prepare(`INSERT INTO inbox_messages(id, platform, external_user_id, direction, text, source_message_id, created_at)
+    VALUES (?, ?, ?, 'outgoing', ?, ?, ?)`).run(randomUUID(), platform, externalUserId, String(text), sourceMessageId, new Date().toISOString());
   return { accepted: true, status: 200, delivered: true, senderId, recipientId };
 }

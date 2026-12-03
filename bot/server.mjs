@@ -43,6 +43,19 @@ db.exec(`
     platform TEXT PRIMARY KEY, channel_id TEXT NOT NULL, account_id TEXT NOT NULL,
     scope_id TEXT NOT NULL, updated_at TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS inbox_messages (
+    id TEXT PRIMARY KEY, platform TEXT NOT NULL, external_user_id TEXT NOT NULL,
+    direction TEXT NOT NULL CHECK(direction IN ('incoming','outgoing')), text TEXT NOT NULL,
+    source_message_id TEXT, created_at TEXT NOT NULL
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS inbox_message_source
+    ON inbox_messages(platform, external_user_id, direction, source_message_id);
+  CREATE INDEX IF NOT EXISTS inbox_message_thread
+    ON inbox_messages(platform, external_user_id, created_at);
+  CREATE TABLE IF NOT EXISTS inbox_threads (
+    platform TEXT NOT NULL, external_user_id TEXT NOT NULL, read_at TEXT NOT NULL,
+    PRIMARY KEY(platform, external_user_id)
+  );
 `);
 function addColumn(table, definition) {
   try { db.exec(`ALTER TABLE ${table} ADD COLUMN ${definition}`); } catch (error) { if (!String(error.message).includes('duplicate column')) throw error; }
@@ -246,19 +259,22 @@ function needsRole(req, res, roles) {
   return role;
 }
 
-async function sendMessage(platform, chatId, text) {
+async function sendMessage(platform, chatId, text, externalUserId) {
   if (platform === 'telegram') {
     if (!process.env.TELEGRAM_BOT_TOKEN) throw new Error('Telegram bot token is not configured');
     const response = await fetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ chat_id: chatId, text }),
     });
-    if (!response.ok) throw new Error(`Telegram send failed (${response.status})`);
+    let result = {};
+    try { result = await response.json(); } catch {}
+    if (!response.ok || !result.ok) throw new Error(`Telegram send failed (${response.status})`);
     return;
   }
   if (!process.env.MAX_BOT_TOKEN) throw new Error('MAX bot token is not configured');
   const url = new URL('https://platform-api2.max.ru/messages');
-  url.searchParams.set('chat_id', chatId);
+  if (externalUserId) url.searchParams.set('user_id', externalUserId);
+  else url.searchParams.set('chat_id', chatId);
   const response = await fetch(url, {
     method: 'POST', headers: { Authorization: process.env.MAX_BOT_TOKEN, 'content-type': 'application/json' },
     body: JSON.stringify({ text }),
@@ -391,6 +407,11 @@ async function deliverDueReminders() {
 async function handleIncoming({ platform, externalUserId, chatId, text, startPayload, displayName, sourceMessageId }) {
   if (!externalUserId || !chatId || !text) return;
   const incoming = text.trim();
+  const now = new Date().toISOString();
+  db.prepare(`INSERT OR IGNORE INTO inbox_messages
+    (id, platform, external_user_id, direction, text, source_message_id, created_at)
+    VALUES (?, ?, ?, 'incoming', ?, ?, ?)`)
+    .run(randomUUID(), platform, String(externalUserId), incoming, sourceMessageId ? String(sourceMessageId) : null, now);
   if (!startPayload) {
     try {
       await forwardIncomingMessage({ platform, externalUserId, displayName: displayName || 'Клиент', text: incoming, sourceMessageId }, db);
@@ -525,6 +546,61 @@ const server = createServer(async (req, res) => {
       return role && secretMatches(body.password, expected)
         ? json(res, 200, { ok: true, role })
         : json(res, 401, { error: 'invalid_credentials' });
+    }
+
+    if (req.method === 'GET' && path === '/api/inbox') {
+      if (!needsRole(req, res, ['curator'])) return;
+      const rows = db.prepare(`SELECT s.platform, s.external_user_id AS externalUserId,
+        s.chat_id AS chatId, s.child_name AS childName, s.station_code AS stationCode,
+        m.text AS lastMessage, m.direction AS lastDirection, m.created_at AS lastAt,
+        (SELECT COUNT(*) FROM inbox_messages unread
+          WHERE unread.platform=s.platform AND unread.external_user_id=s.external_user_id
+          AND unread.direction='incoming' AND unread.created_at>COALESCE(t.read_at,'')) AS unread
+        FROM subscribers s
+        JOIN inbox_messages m ON m.id=(SELECT latest.id FROM inbox_messages latest
+          WHERE latest.platform=s.platform AND latest.external_user_id=s.external_user_id
+          ORDER BY latest.created_at DESC, latest.rowid DESC LIMIT 1)
+        LEFT JOIN inbox_threads t ON t.platform=s.platform AND t.external_user_id=s.external_user_id
+        ORDER BY m.created_at DESC LIMIT 300`).all();
+      return json(res, 200, rows);
+    }
+
+    const inboxThread = path.match(/^\/api\/inbox\/(telegram|max)\/([^/]+)(?:\/messages)?$/);
+    if (inboxThread && req.method === 'GET') {
+      if (!needsRole(req, res, ['curator'])) return;
+      const platform = inboxThread[1], externalUserId = decodeURIComponent(inboxThread[2]);
+      const subscriber = getSubscriber(platform, externalUserId);
+      if (!subscriber) return json(res, 404, { error: 'subscriber_not_found' });
+      const readAt = new Date().toISOString();
+      db.prepare(`INSERT INTO inbox_threads(platform, external_user_id, read_at) VALUES(?,?,?)
+        ON CONFLICT(platform, external_user_id) DO UPDATE SET read_at=excluded.read_at`)
+        .run(platform, externalUserId, readAt);
+      const messages = db.prepare(`SELECT id, direction, text, created_at AS createdAt
+        FROM inbox_messages WHERE platform=? AND external_user_id=?
+        ORDER BY created_at ASC, rowid ASC LIMIT 1000`).all(platform, externalUserId);
+      return json(res, 200, { subscriber: { platform, externalUserId, childName: subscriber.child_name, stationCode: subscriber.station_code }, messages });
+    }
+
+    const inboxReply = path.match(/^\/api\/inbox\/(telegram|max)\/([^/]+)\/messages$/);
+    if (inboxReply && req.method === 'POST') {
+      if (!needsRole(req, res, ['curator'])) return;
+      const platform = inboxReply[1], externalUserId = decodeURIComponent(inboxReply[2]);
+      const subscriber = getSubscriber(platform, externalUserId);
+      if (!subscriber) return json(res, 404, { error: 'subscriber_not_found' });
+      const body = await readBody(req);
+      const messageText = typeof body.text === 'string' ? body.text.trim() : '';
+      if (!messageText || messageText.length > 4000) return json(res, 400, { error: 'invalid_message' });
+      try {
+        await sendMessage(platform, subscriber.chat_id, messageText, externalUserId);
+      } catch (error) {
+        console.error(`${platform} curator reply failed:`, error.message);
+        return json(res, 502, { error: 'message_delivery_failed' });
+      }
+      const createdAt = new Date().toISOString();
+      const id = randomUUID();
+      db.prepare(`INSERT INTO inbox_messages(id, platform, external_user_id, direction, text, created_at)
+        VALUES (?, ?, ?, 'outgoing', ?, ?)`).run(id, platform, externalUserId, messageText, createdAt);
+      return json(res, 201, { id, createdAt });
     }
 
     if (req.method === 'GET' && path === '/api/schedule') {
@@ -891,10 +967,9 @@ const server = createServer(async (req, res) => {
         .run(id, tokenHash, booking.loc, booking.age, booking.date, booking.time, JSON.stringify(booking), createdAt, expiresAt, createdAt);
       return json(res, 201, {
         requestId: id,
-        // Раньше здесь были неопределённые переменные: без ссылок BotHelp в .env запись сохранялась, а родитель видел ошибку.
         links: {
-          telegram: process.env.BOTHELP_TELEGRAM_LINK || '',
-          max: process.env.BOTHELP_MAX_LINK || '',
+          telegram: process.env.TELEGRAM_BOT_LINK || 'https://t.me/algoritmikanew_bot',
+          max: process.env.MAX_BOT_LINK || 'https://max.ru/id143534518900_bot',
         },
       });
     }
