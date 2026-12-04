@@ -10,6 +10,7 @@ services:
       DATABASE_FILE: /data/bot.sqlite
     volumes:
       - booking-data:/data
+      - ./bot/teacher-groups.json:/app/teacher-groups.json:ro
     restart: unless-stopped
     expose:
       - "8080"

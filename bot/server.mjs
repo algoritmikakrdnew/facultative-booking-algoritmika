@@ -610,6 +610,21 @@ const server = createServer(async (req, res) => {
         reserve: row.teacher && row.date >= today ? reserveTeachers(row.loc, row.date, toMin(row.time), toMin(row.time) + row.duration, row.teacher) : [] })));
     }
 
+    if (req.method === 'GET' && path === '/api/teacher-group-schedule') {
+      const role = needsRole(req, res, ['curator', 'teacher']);
+      if (!role) return;
+      try {
+        const data = JSON.parse(readFileSync(join(here, 'teacher-groups.json'), 'utf8'));
+        const sourceGroups = Array.isArray(data) ? data : data.groups;
+        const groups = Array.isArray(sourceGroups) ? sourceGroups.map(group => ({ teacher: String(group.teacher || ''), weekday: Number(group.weekday), time: String(group.time || ''), loc: Number(group.loc ?? group.locationIndex) })).filter(group => group.teacher && Number.isInteger(group.weekday) && group.weekday >= 0 && group.weekday <= 6 && /^\d{2}:\d{2}$/.test(group.time) && Number.isInteger(group.loc)) : [];
+        const requestedTeacher = new URL(req.url, 'http://localhost').searchParams.get('teacher');
+        const visibleGroups = role === 'teacher' ? groups.filter(group => group.teacher === requestedTeacher) : groups;
+        return json(res, 200, { configured: groups.length > 0, groups: visibleGroups, validFrom: data.validFrom || '', validTo: data.validTo || '' });
+      } catch {
+        return json(res, 200, { configured: false, groups: [] });
+      }
+    }
+
     if (req.method === 'POST' && path === '/api/schedule') {
       if (!needsRole(req, res, ['curator'])) return;
       const body = await readBody(req);

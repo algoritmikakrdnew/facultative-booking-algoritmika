@@ -5,6 +5,7 @@ bot/bot.sqlite
 bot/bot.sqlite-shm
 bot/bot.sqlite-wal
 bot/cloudflared-*.log
+bot/teacher-groups.json
 /data/
 bot/node_modules/
 /bot.sqlite
