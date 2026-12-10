@@ -48,10 +48,6 @@ db.exec(`
     external_user_id TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL,
     used_at TEXT
   );
-  CREATE TABLE IF NOT EXISTS teacher_week_tokens (
-    token_hash TEXT PRIMARY KEY, teacher_name TEXT NOT NULL, week_start TEXT NOT NULL,
-    created_at TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT
-  );
   CREATE TABLE IF NOT EXISTS staff_notifications (
     id TEXT PRIMARY KEY, dedupe_key TEXT NOT NULL UNIQUE, role TEXT NOT NULL,
     teacher_name TEXT, platform TEXT NOT NULL, external_user_id TEXT NOT NULL,
@@ -69,12 +65,6 @@ db.exec(`
     teacher_name TEXT NOT NULL, week_start TEXT NOT NULL, requested_at TEXT NOT NULL,
     responded_at TEXT, response TEXT, last_reminded_at TEXT, escalated_at TEXT,
     PRIMARY KEY(teacher_name, week_start)
-  );
-  CREATE TABLE IF NOT EXISTS teacher_slot_proposals (
-    id TEXT PRIMARY KEY, teacher_name TEXT NOT NULL, week_start TEXT NOT NULL,
-    location_index INTEGER NOT NULL, age_group TEXT NOT NULL, date TEXT NOT NULL,
-    time TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', created_at TEXT NOT NULL,
-    approved_at TEXT, UNIQUE(teacher_name, week_start, location_index, age_group, date, time)
   );
   CREATE TABLE IF NOT EXISTS booking_requests (
     id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, status TEXT NOT NULL,
@@ -308,7 +298,7 @@ function needsRole(req, res, roles) {
   return role;
 }
 
-async function sendMessage(platform, chatId, text, externalUserId) {
+async function sendMessage(platform, chatId, text, externalUserId, buttons) {
   if (platform === 'telegram') {
     if (!process.env.TELEGRAM_BOT_TOKEN) throw new Error('Telegram bot token is not configured');
     const response = await fetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
@@ -357,21 +347,11 @@ function createOneTimeToken() {
   return randomBytes(18).toString('base64url');
 }
 
-function createTeacherWeekToken(teacherName, weekStart) {
-  const token = createOneTimeToken(), now = new Date();
-  db.prepare(`INSERT INTO teacher_week_tokens(token_hash,teacher_name,week_start,created_at,expires_at)
-    VALUES(?,?,?,?,?)`).run(bookingTokenHash(token), teacherName, weekStart, now.toISOString(),
-      new Date(now.getTime()+7*24*60*60_000).toISOString());
-  return token;
-}
-
 function teacherAvailabilityUrl(teacherName, weekStart) {
   if (!process.env.SITE_DOMAIN) return '';
-  const token = createTeacherWeekToken(teacherName, weekStart);
   const url = new URL(`https://${process.env.SITE_DOMAIN}/`);
   url.searchParams.set('weekly', weekStart);
   url.searchParams.set('teacher', teacherName);
-  url.searchParams.set('token', token);
   return url.toString();
 }
 
@@ -690,9 +670,12 @@ function upcomingMonday(date) {
 }
 
 function weeklySlotsPreview(teacherName, weekStart) {
-  const sourceStart = datePlusDays(weekStart, -14), sourceEnd = datePlusDays(sourceStart, 6);
-  const rows = db.prepare(`SELECT location_index AS loc,date,time FROM schedule_slots
-    WHERE teacher=? AND date BETWEEN ? AND ? ORDER BY date,time`).all(teacherName, sourceStart, sourceEnd);
+  const sourceStart = datePlusDays(weekStart, -7), sourceEnd = datePlusDays(sourceStart, 6);
+  const rows = db.prepare(`SELECT loc,date,time FROM proposals
+    WHERE teacher=? AND date BETWEEN ? AND ? AND status IN ('open','confirmed')
+    UNION SELECT location_index AS loc,date,time FROM schedule_slots
+    WHERE teacher=? AND date BETWEEN ? AND ?
+    ORDER BY date,time,loc`).all(teacherName, sourceStart, sourceEnd, teacherName, sourceStart, sourceEnd);
   if (!rows.length) return 'На предыдущей неделе слотов в расписании не нашёл.';
   const days = ['воскресенье','понедельник','вторник','среду','четверг','пятницу','субботу'];
   const labels = rows.map(row => {
@@ -704,8 +687,8 @@ function weeklySlotsPreview(teacherName, weekStart) {
 }
 
 function hasTeacherWeekSubmission(teacherName, weekStart) {
-  return Boolean(db.prepare(`SELECT 1 FROM teacher_slot_proposals WHERE teacher_name=? AND week_start=? LIMIT 1`)
-    .get(teacherName, weekStart));
+  return Boolean(db.prepare(`SELECT 1 FROM proposals WHERE teacher=? AND date BETWEEN ? AND ? AND status IN ('open','confirmed') LIMIT 1`)
+    .get(teacherName, weekStart, datePlusDays(weekStart, 6)));
 }
 
 async function deliverWeeklyTeacherPrompts(now = new Date()) {
@@ -716,9 +699,8 @@ async function deliverWeeklyTeacherPrompts(now = new Date()) {
       UNION SELECT DISTINCT teacher_name AS teacher FROM staff_subscriptions WHERE role='teacher' AND teacher_name IS NOT NULL`).all().map(row => row.teacher);
     const dueAt = new Date().toISOString();
     for (const teacherName of names) {
-      const insert = db.prepare(`INSERT OR IGNORE INTO teacher_weekly_prompts(teacher_name,week_start,requested_at)
+      db.prepare(`INSERT OR IGNORE INTO teacher_weekly_prompts(teacher_name,week_start,requested_at)
         VALUES(?,?,?)`).run(teacherName, weekStart, dueAt);
-      if (!insert.changes) continue;
       const text = `${weeklySlotsPreview(teacherName, weekStart)}\nЕсли всё верно, нажми «Повторить слоты». Иначе выбери «Отметить новые».`;
       queueStaffNotification({ dedupeKey: `weekly-prompt:${teacherName}:${weekStart}`, role: 'teacher', teacherName,
         timezone: 'Europe/Moscow', text, actionButtons: [
@@ -768,6 +750,23 @@ async function handleIncoming({ platform, externalUserId, chatId, text, startPay
   if (!externalUserId || !chatId || !text) return;
   const incoming = text.trim();
   const now = new Date().toISOString();
+  if (startPayload?.startsWith('staff_')) {
+    const tokenHash = bookingTokenHash(startPayload.slice('staff_'.length));
+    const invite = db.prepare(`SELECT * FROM staff_invites WHERE token_hash=? AND used_at IS NULL AND expires_at>?`).get(tokenHash, now);
+    if (!invite) {
+      await sendMessage(platform, chatId, 'Приглашение сотрудника недействительно или уже использовано. Попросите куратора создать новую ссылку.');
+      return;
+    }
+    db.prepare('UPDATE staff_invites SET used_at=? WHERE token_hash=? AND used_at IS NULL').run(now, tokenHash);
+    db.prepare(`INSERT INTO staff_subscriptions(platform,external_user_id,chat_id,role,teacher_name,created_at,updated_at)
+      VALUES(?,?,?,?,?,?,?) ON CONFLICT(platform,external_user_id) DO UPDATE SET
+      chat_id=excluded.chat_id,role=excluded.role,teacher_name=excluded.teacher_name,updated_at=excluded.updated_at`)
+      .run(platform,String(externalUserId),String(chatId),invite.role,invite.teacher_name,now,now);
+    await sendMessage(platform,chatId,invite.role==='curator'
+      ? 'Аккаунт куратора подключён отдельно от подписок родителей. Сюда придут уведомления о новых записях и неподтверждённых занятиях.'
+      : `Аккаунт преподавателя ${invite.teacher_name} подключён отдельно от подписок родителей. Сюда придут уведомления о расписании и занятиях.`);
+    return;
+  }
   db.prepare(`INSERT OR IGNORE INTO inbox_messages
     (id, platform, external_user_id, direction, text, source_message_id, created_at)
     VALUES (?, ?, ?, 'incoming', ?, ?, ?)`)
@@ -881,29 +880,30 @@ async function handleStaffCallback({ platform, externalUserId, chatId, callbackI
   }
 
   if (action.action === 'week_repeat' && action.week_start && action.role === 'teacher') {
-    const sourceStart = datePlusDays(action.week_start, -14), sourceEnd = datePlusDays(sourceStart, 6);
-    const rows = db.prepare(`SELECT location_index, age_group, date, time FROM schedule_slots
-      WHERE teacher=? AND date BETWEEN ? AND ? ORDER BY date, time`).all(staff.teacher_name, sourceStart, sourceEnd);
-    const addProposal = db.prepare(`INSERT INTO teacher_slot_proposals
-      (id, teacher_name, week_start, location_index, age_group, date, time, status, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)
-      ON CONFLICT(teacher_name,week_start,location_index,age_group,date,time) DO UPDATE SET
-      status=CASE WHEN teacher_slot_proposals.status='rejected' THEN 'pending' ELSE teacher_slot_proposals.status END,
-      created_at=CASE WHEN teacher_slot_proposals.status='rejected' THEN excluded.created_at ELSE teacher_slot_proposals.created_at END`);
+    const sourceStart = datePlusDays(action.week_start, -7), sourceEnd = datePlusDays(sourceStart, 6);
+    const rows = db.prepare(`SELECT loc,date,time FROM proposals
+      WHERE teacher=? AND date BETWEEN ? AND ? AND status IN ('open','confirmed')
+      UNION SELECT location_index AS loc,date,time FROM schedule_slots
+      WHERE teacher=? AND date BETWEEN ? AND ?
+      ORDER BY date,time,loc`).all(staff.teacher_name, sourceStart, sourceEnd, staff.teacher_name, sourceStart, sourceEnd);
+    const addProposal = db.prepare(`INSERT INTO proposals (teacher,loc,date,time,status,updated_at)
+      VALUES (?,?,?,?,'open',?) ON CONFLICT(teacher,loc,date,time) DO NOTHING`);
     let copied = 0;
     for (const row of rows) {
-      const nextDate = datePlusDays(row.date, 14);
-      const result = addProposal.run(randomUUID(), staff.teacher_name, action.week_start, row.location_index,
-        row.age_group, nextDate, row.time, now);
+      const nextDate = datePlusDays(row.date, 7);
+      const result = addProposal.run(staff.teacher_name, row.loc, nextDate, row.time, now);
       copied += result.changes;
     }
-    const response = copied ? 'repeat' : 'edit';
+    const alreadySubmitted = hasTeacherWeekSubmission(staff.teacher_name, action.week_start);
+    const response = rows.length ? 'repeat' : 'edit';
     db.prepare(`INSERT INTO teacher_weekly_prompts(teacher_name, week_start, requested_at, responded_at, response)
       VALUES(?,?,?,?,?) ON CONFLICT(teacher_name, week_start) DO UPDATE SET responded_at=excluded.responded_at, response=excluded.response`)
       .run(staff.teacher_name, action.week_start, now, now, response);
-    const editUrl = copied ? '' : teacherAvailabilityUrl(staff.teacher_name, action.week_start);
-    await sendMessage(platform, chatId, copied
-      ? `Слоты на неделю с ${action.week_start} скопированы и отправлены куратору на подтверждение (${copied} позиций).`
+    const editUrl = rows.length ? '' : teacherAvailabilityUrl(staff.teacher_name, action.week_start);
+    await sendMessage(platform, chatId, rows.length
+      ? alreadySubmitted && !copied
+        ? `На неделю с ${action.week_start} расписание уже отправлено или скопировано ранее.`
+        : `Слоты на неделю с ${action.week_start} скопированы и отправлены куратору на подтверждение (${copied} новых позиций).`
       : `В расписании за предыдущую неделю слотов не нашёл. ${editUrl ? `Отметь новые здесь: ${editUrl}` : 'Попроси куратора открыть форму внесения слотов.'}`);
     return;
   }
@@ -988,7 +988,7 @@ const server = createServer(async (req, res) => {
       } catch { return json(res, 404, { error: 'Not found' }); }
     }
 
-    if (req.method === 'GET' && path === '/health') return json(res, 200, { ok: true, reminderTime: REMINDER_TIME, stations: STATIONS.length });
+    if (req.method === 'GET' && path === '/health') return json(res, 200, { ok: true, reminderOffsetsMinutes: REMINDER_OFFSETS, stations: STATIONS.length });
 
     if (req.method === 'POST' && path === '/api/auth') {
       const body = await readBody(req);
@@ -997,6 +997,26 @@ const server = createServer(async (req, res) => {
       return role && secretMatches(body.password, expected)
         ? json(res, 200, { ok: true, role })
         : json(res, 401, { error: 'invalid_credentials' });
+    }
+
+    if (req.method === 'POST' && path === '/api/staff/invites') {
+      if (!needsRole(req, res, ['curator'])) return;
+      const body = await readBody(req), role = body.role === 'curator' ? 'curator' : body.role === 'teacher' ? 'teacher' : '';
+      const teacherName = role === 'teacher' ? cleanText(body.teacherName, 80) : null;
+      if (!role || (role === 'teacher' && !db.prepare('SELECT 1 FROM teachers WHERE name=?').get(teacherName))) {
+        return json(res, 400, { error: 'Выберите сотрудника из справочника.' });
+      }
+      const token = createOneTimeToken(), createdAt = new Date(), expiresAt = new Date(createdAt.getTime()+48*60*60_000);
+      db.prepare('INSERT INTO staff_invites(token_hash,role,teacher_name,created_at,expires_at) VALUES(?,?,?,?,?)')
+        .run(bookingTokenHash(token), role, teacherName, createdAt.toISOString(), expiresAt.toISOString());
+      return json(res, 201, { role, teacherName, expiresAt: expiresAt.toISOString(),
+        links: { telegram: botStartLink('telegram', `staff_${token}`), max: botStartLink('max', `staff_${token}`) } });
+    }
+
+    if (req.method === 'GET' && path === '/api/staff/subscriptions') {
+      if (!needsRole(req, res, ['curator'])) return;
+      return json(res, 200, db.prepare(`SELECT role,teacher_name AS teacherName,platform,created_at AS createdAt
+        FROM staff_subscriptions ORDER BY role,teacher_name,platform`).all());
     }
 
     if (req.method === 'GET' && path === '/api/inbox') {
@@ -1127,8 +1147,12 @@ const server = createServer(async (req, res) => {
           !/^\d{4}-\d{2}-\d{2}$/.test(date || '') || !/^(?:[01]\d|2[0-3]):[03]0$/.test(time || '')) {
         return json(res, 400, { error: 'invalid_schedule_slot' });
       }
-      const removed = db.prepare('SELECT teacher, duration FROM schedule_slots WHERE location_index=? AND age_group=? AND date=? AND time=?').get(loc, age, date, time);
+      const removed = db.prepare('SELECT teacher, duration, elective FROM schedule_slots WHERE location_index=? AND age_group=? AND date=? AND time=?').get(loc, age, date, time);
       const result = db.prepare('DELETE FROM schedule_slots WHERE location_index=? AND age_group=? AND date=? AND time=?').run(loc, age, date, time);
+      if (removed?.teacher && !db.prepare('SELECT 1 FROM schedule_slots WHERE location_index=? AND date=? AND time=? AND teacher=?').get(loc, date, time, removed.teacher)) {
+        const key = lessonSessionKey({ loc, date, time, teacher: removed.teacher, elective: removed.elective || '' });
+        db.prepare('UPDATE staff_lesson_confirmations SET active=0 WHERE session_key=?').run(key);
+      }
       // Если занятие педагога удалено целиком (все группы), его ячейки снова становятся предложенными.
       if (removed?.teacher && !db.prepare('SELECT 1 FROM schedule_slots WHERE location_index=? AND date=? AND time=? AND teacher=?').get(loc, date, time, removed.teacher)) {
         db.prepare(`UPDATE proposals SET status='open', updated_at=? WHERE teacher=? AND loc=? AND date=? AND status='confirmed' AND time>=? AND time<?`)
@@ -1225,7 +1249,8 @@ const server = createServer(async (req, res) => {
       const skipped = [];
       db.exec('BEGIN');
       try {
-        db.prepare(`DELETE FROM proposals WHERE teacher = ? AND date BETWEEN ? AND ? AND status IN ('open', 'withdrawn')`).run(teacher, body.from, body.to);
+        db.prepare(`DELETE FROM proposals WHERE teacher = ? AND date BETWEEN ? AND ? AND loc IN (${venueIds.map(() => '?').join(',')}) AND status IN ('open', 'withdrawn')`)
+          .run(teacher, body.from, body.to, ...venueIds);
         const insert = db.prepare(`INSERT INTO proposals (teacher, loc, date, time, status, updated_at) VALUES (?, ?, ?, ?, 'open', ?)
           ON CONFLICT(teacher, loc, date, time) DO NOTHING`);
         const sessionCache = new Map();
@@ -1243,6 +1268,9 @@ const server = createServer(async (req, res) => {
         db.exec('ROLLBACK');
         throw error;
       }
+      db.prepare(`INSERT INTO teacher_weekly_prompts(teacher_name,week_start,requested_at,responded_at,response)
+        VALUES(?,?,?,?, 'submitted') ON CONFLICT(teacher_name,week_start) DO UPDATE SET responded_at=excluded.responded_at,response='submitted'`)
+        .run(teacher, body.from, now, now);
       return json(res, 200, { saved, skipped: skipped.length, skippedDetails: skipped.slice(0, 20) });
     }
 
@@ -1311,6 +1339,10 @@ const server = createServer(async (req, res) => {
       } catch (error) {
         db.exec('ROLLBACK');
         throw error;
+      }
+      for (const session of created) {
+        notifyScheduledTeacher({ loc: session.loc, date: session.date, time: session.time,
+          elective: cleanText(body.elective, 100), teacher: session.teacher });
       }
       return json(res, 200, { created, skipped });
     }
@@ -1390,7 +1422,9 @@ const server = createServer(async (req, res) => {
       if (phoneAlreadyBooked(body, createdAt)) return json(res, 409, { error: 'Этот номер телефона уже записан на выбранное время.' });
       const result = insertCuratorBooking({ loc: Number(body.loc), age: body.age, date: body.date, time: body.time,
         parent: body.parent.trim(), child: body.child.trim(), phone: body.phone });
-      return result.error ? json(res, 409, { error: result.error }) : json(res, 201, result.booking);
+      if (result.error) return json(res, 409, { error: result.error });
+      notifyBookedParties(result.booking.id, result.booking);
+      return json(res, 201, result.booking);
     }
 
     if (path.startsWith('/api/bo/') || path.startsWith('/api/attendance/')) {
@@ -1443,8 +1477,8 @@ const server = createServer(async (req, res) => {
       return json(res, 201, {
         requestId: id,
         links: {
-          telegram: process.env.TELEGRAM_BOT_LINK || 'https://t.me/algoritmikanew_bot',
-          max: process.env.MAX_BOT_LINK || 'https://max.ru/id143534518900_bot',
+          telegram: botStartLink('telegram', payload),
+          max: botStartLink('max', payload),
         },
       });
     }
@@ -1537,8 +1571,25 @@ const server = createServer(async (req, res) => {
 // Страховка: необработанная ошибка в фоновой задаче не должна останавливать весь сайт.
 process.on('unhandledRejection', error => console.error('Unhandled rejection:', String(error?.message || error).split('\n')[0]));
 await initAttendance(db);
-server.listen(PORT, '0.0.0.0', () => console.log(`Bot service listening on ${PORT}; reminder time ${REMINDER_TIME}`));
-setInterval(() => deliverDueReminders().catch(error => console.error('Reminder job failed:', error.message)), 60_000).unref();
+for (const slot of db.prepare(`SELECT location_index AS loc,date,time,elective,teacher FROM schedule_slots WHERE teacher<>''`).all()) {
+  rememberLessonSession(slot);
+}
+server.listen(PORT, '0.0.0.0', () => console.log(`Bot service listening on ${PORT}; booking reminders ${REMINDER_OFFSETS.join(',')} minutes before start`));
+let reminderCycleRunning = false;
+setInterval(async () => {
+  if (reminderCycleRunning) return;
+  reminderCycleRunning = true;
+  try {
+    await deliverDueBookingReminders();
+    await deliverDueStaffNotifications();
+    await deliverTeacherLessonReminders();
+    await deliverWeeklyTeacherPrompts();
+  } catch (error) {
+    console.error('Reminder job failed:', error.message);
+  } finally {
+    reminderCycleRunning = false;
+  }
+}, 60_000).unref();
 scheduleDailySync();
 
 export { db, getSubscriber, siteByCode, REMINDER_OFFSETS };
