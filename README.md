@@ -63,7 +63,7 @@ npx playwright install --with-deps --only-shell chromium   # облегчённ�
 
 ## BotHelp
 
-Подписка на бота сейчас не подтверждает и не определяет статус записи. Ссылки можно задать в `BOTHELP_TELEGRAM_LINK` и `BOTHELP_MAX_LINK`; если оставить их пустыми, используются прямые ссылки Telegram и MAX.
+Подписка на бота сейчас не подтверждает и не определяет статус записи. Используются ссылки BotHelp для Telegram и MAX; их можно переопределить через `BOTHELP_TELEGRAM_LINK` и `BOTHELP_MAX_LINK`.
 
 ## Секреты и данные
 

@@ -4,7 +4,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { INTRO, REMINDER_TIME, REMINDER_OFFSETS, STATIONS } from './config.mjs';
+import { INTRO, REMINDER_OFFSETS, STATIONS } from './config.mjs';
 import { connectChannel, forwardIncomingMessage, sendManagerMessageToChannel } from './amo.mjs';
 import { initAttendance, scheduleDailySync } from './attendance.mjs';
 import { handleAttendanceApi, venueCity } from './attendance-api.mjs';
@@ -15,7 +15,7 @@ db.exec(`
   PRAGMA journal_mode = WAL;
   CREATE TABLE IF NOT EXISTS subscribers (
     id TEXT PRIMARY KEY, platform TEXT NOT NULL, external_user_id TEXT NOT NULL,
-    chat_id TEXT NOT NULL, child_name TEXT, station_code TEXT,
+    chat_id TEXT NOT NULL, child_name TEXT, contact_name TEXT, station_code TEXT,
     state TEXT NOT NULL DEFAULT 'awaiting_child_name', created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL, UNIQUE(platform, external_user_id)
   );
@@ -26,6 +26,55 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS reminder_deliveries (
     facultative_id TEXT NOT NULL, subscriber_id TEXT NOT NULL, offset_minutes INTEGER NOT NULL,
     sent_at TEXT NOT NULL, PRIMARY KEY(facultative_id, subscriber_id, offset_minutes)
+  );
+  CREATE TABLE IF NOT EXISTS booking_reminder_deliveries (
+    booking_id TEXT NOT NULL, offset_minutes INTEGER NOT NULL,
+    sent_at TEXT NOT NULL, PRIMARY KEY(booking_id, offset_minutes)
+  );
+  CREATE TABLE IF NOT EXISTS staff_subscriptions (
+    platform TEXT NOT NULL, external_user_id TEXT NOT NULL, chat_id TEXT NOT NULL,
+    role TEXT NOT NULL CHECK(role IN ('curator','teacher')), teacher_name TEXT,
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    PRIMARY KEY(platform, external_user_id)
+  );
+  CREATE INDEX IF NOT EXISTS staff_subscriptions_role ON staff_subscriptions(role, teacher_name);
+  CREATE TABLE IF NOT EXISTS staff_invites (
+    token_hash TEXT PRIMARY KEY, role TEXT NOT NULL CHECK(role IN ('curator','teacher')),
+    teacher_name TEXT, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT
+  );
+  CREATE TABLE IF NOT EXISTS staff_actions (
+    token_hash TEXT PRIMARY KEY, action TEXT NOT NULL, role TEXT NOT NULL,
+    teacher_name TEXT, session_key TEXT, week_start TEXT, platform TEXT NOT NULL,
+    external_user_id TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL,
+    used_at TEXT
+  );
+  CREATE TABLE IF NOT EXISTS teacher_week_tokens (
+    token_hash TEXT PRIMARY KEY, teacher_name TEXT NOT NULL, week_start TEXT NOT NULL,
+    created_at TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT
+  );
+  CREATE TABLE IF NOT EXISTS staff_notifications (
+    id TEXT PRIMARY KEY, dedupe_key TEXT NOT NULL UNIQUE, role TEXT NOT NULL,
+    teacher_name TEXT, platform TEXT NOT NULL, external_user_id TEXT NOT NULL,
+    text TEXT NOT NULL, button_payload TEXT, timezone TEXT NOT NULL DEFAULT 'Europe/Moscow', due_at TEXT NOT NULL,
+    created_at TEXT NOT NULL, sent_at TEXT
+  );
+  CREATE INDEX IF NOT EXISTS staff_notifications_due ON staff_notifications(sent_at, due_at);
+  CREATE TABLE IF NOT EXISTS staff_lesson_confirmations (
+    session_key TEXT PRIMARY KEY, teacher_name TEXT NOT NULL, location_index INTEGER NOT NULL,
+    date TEXT NOT NULL, time TEXT NOT NULL, elective TEXT NOT NULL DEFAULT '',
+    first_notified_at TEXT, confirmed_at TEXT, last_reminded_at TEXT, escalated_at TEXT,
+    active INTEGER NOT NULL DEFAULT 1
+  );
+  CREATE TABLE IF NOT EXISTS teacher_weekly_prompts (
+    teacher_name TEXT NOT NULL, week_start TEXT NOT NULL, requested_at TEXT NOT NULL,
+    responded_at TEXT, response TEXT, last_reminded_at TEXT, escalated_at TEXT,
+    PRIMARY KEY(teacher_name, week_start)
+  );
+  CREATE TABLE IF NOT EXISTS teacher_slot_proposals (
+    id TEXT PRIMARY KEY, teacher_name TEXT NOT NULL, week_start TEXT NOT NULL,
+    location_index INTEGER NOT NULL, age_group TEXT NOT NULL, date TEXT NOT NULL,
+    time TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', created_at TEXT NOT NULL,
+    approved_at TEXT, UNIQUE(teacher_name, week_start, location_index, age_group, date, time)
   );
   CREATE TABLE IF NOT EXISTS booking_requests (
     id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, status TEXT NOT NULL,
@@ -264,7 +313,7 @@ async function sendMessage(platform, chatId, text, externalUserId) {
     if (!process.env.TELEGRAM_BOT_TOKEN) throw new Error('Telegram bot token is not configured');
     const response = await fetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ chat_id: chatId, text }),
+      body: JSON.stringify({ chat_id: chatId, text, ...(buttons?.length ? { reply_markup: { inline_keyboard: buttons } } : {}) }),
     });
     let result = {};
     try { result = await response.json(); } catch {}
@@ -277,7 +326,10 @@ async function sendMessage(platform, chatId, text, externalUserId) {
   else url.searchParams.set('chat_id', chatId);
   const response = await fetch(url, {
     method: 'POST', headers: { Authorization: process.env.MAX_BOT_TOKEN, 'content-type': 'application/json' },
-    body: JSON.stringify({ text }),
+    body: JSON.stringify({
+      text,
+      ...(buttons?.length ? { attachments: [{ type: 'inline_keyboard', payload: { buttons: buttons.map(row => row.map(button => ({ type: 'callback', text: button.text, payload: button.callback_data }))) } }] } : {}),
+    }),
   });
   if (!response.ok) throw new Error(`MAX send failed (${response.status})`);
 }
@@ -286,18 +338,166 @@ function getSubscriber(platform, externalUserId) {
   return db.prepare('SELECT * FROM subscribers WHERE platform = ? AND external_user_id = ?').get(platform, String(externalUserId));
 }
 
-function saveSubscriber({ platform, externalUserId, chatId, state, childName, stationCode }) {
+function saveSubscriber({ platform, externalUserId, chatId, state, childName, contactName, stationCode }) {
   const now = new Date().toISOString();
-  db.prepare(`INSERT INTO subscribers (id, platform, external_user_id, chat_id, state, child_name, station_code, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  db.prepare(`INSERT INTO subscribers (id, platform, external_user_id, chat_id, state, child_name, contact_name, station_code, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(platform, external_user_id) DO UPDATE SET chat_id=excluded.chat_id, state=excluded.state,
       child_name=COALESCE(excluded.child_name, subscribers.child_name),
+      contact_name=COALESCE(excluded.contact_name, subscribers.contact_name),
       station_code=COALESCE(excluded.station_code, subscribers.station_code), updated_at=excluded.updated_at`)
-    .run(randomUUID(), platform, String(externalUserId), String(chatId), state, childName || null, stationCode || null, now, now);
+    .run(randomUUID(), platform, String(externalUserId), String(chatId), state, childName || null, contactName || null, stationCode || null, now, now);
 }
 
 function bookingTokenHash(token) {
   return createHash('sha256').update(token).digest('hex');
+}
+
+function createOneTimeToken() {
+  return randomBytes(18).toString('base64url');
+}
+
+function createTeacherWeekToken(teacherName, weekStart) {
+  const token = createOneTimeToken(), now = new Date();
+  db.prepare(`INSERT INTO teacher_week_tokens(token_hash,teacher_name,week_start,created_at,expires_at)
+    VALUES(?,?,?,?,?)`).run(bookingTokenHash(token), teacherName, weekStart, now.toISOString(),
+      new Date(now.getTime()+7*24*60*60_000).toISOString());
+  return token;
+}
+
+function teacherAvailabilityUrl(teacherName, weekStart) {
+  if (!process.env.SITE_DOMAIN) return '';
+  const token = createTeacherWeekToken(teacherName, weekStart);
+  const url = new URL(`https://${process.env.SITE_DOMAIN}/`);
+  url.searchParams.set('weekly', weekStart);
+  url.searchParams.set('teacher', teacherName);
+  url.searchParams.set('token', token);
+  return url.toString();
+}
+
+function botStartLink(platform, payload) {
+  const fallback = platform === 'telegram' ? 'https://t.me/algoritmikanew_bot' : 'https://max.ru/id143534518900_bot';
+  const link = new URL(process.env[platform === 'telegram' ? 'TELEGRAM_BOT_LINK' : 'MAX_BOT_LINK'] || fallback);
+  link.searchParams.set('start', payload);
+  return link.toString();
+}
+
+function staffAction({ action, role, teacherName, sessionKey, weekStart, platform, externalUserId }) {
+  const token = createOneTimeToken();
+  const now = new Date();
+  db.prepare(`INSERT INTO staff_actions
+    (token_hash, action, role, teacher_name, session_key, week_start, platform, external_user_id, created_at, expires_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(bookingTokenHash(token), action, role, teacherName || null, sessionKey || null, weekStart || null,
+      platform, String(externalUserId), now.toISOString(), new Date(now.getTime() + 14 * 24 * 60 * 60 * 1000).toISOString());
+  return token;
+}
+
+function datePlusDays(date, days) {
+  const value = new Date(`${date}T12:00:00Z`);
+  value.setUTCDate(value.getUTCDate() + days);
+  return value.toISOString().slice(0, 10);
+}
+
+function mondayOf(date) {
+  const value = new Date(`${date}T12:00:00Z`);
+  const day = (value.getUTCDay() + 6) % 7;
+  value.setUTCDate(value.getUTCDate() - day);
+  return value.toISOString().slice(0, 10);
+}
+
+function localClock(instant, timezone) {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
+    timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', weekday: 'short', hourCycle: 'h23',
+  }).formatToParts(instant).map(part => [part.type, part.value]));
+  return { ...parts, date: `${parts.year}-${parts.month}-${parts.day}`, hour: Number(parts.hour), minute: Number(parts.minute) };
+}
+
+function withinStaffHours(instant, timezone) {
+  const { hour } = localClock(instant, timezone);
+  return hour >= 8 && hour < 23;
+}
+
+function lessonSessionKey(slot) {
+  return createHash('sha256').update([slot.loc, slot.date, slot.time, slot.teacher, slot.elective || ''].join('|')).digest('hex');
+}
+
+function rememberLessonSession(slot) {
+  if (!slot.teacher) return null;
+  const sessionKey = lessonSessionKey(slot);
+  db.prepare(`INSERT OR IGNORE INTO staff_lesson_confirmations
+    (session_key, teacher_name, location_index, date, time, elective, active)
+    VALUES(?,?,?,?,?,?,1) ON CONFLICT(session_key) DO UPDATE SET
+    active=1, confirmed_at=CASE WHEN staff_lesson_confirmations.active=0 THEN NULL ELSE staff_lesson_confirmations.confirmed_at END,
+    first_notified_at=CASE WHEN staff_lesson_confirmations.active=0 THEN NULL ELSE staff_lesson_confirmations.first_notified_at END,
+    last_reminded_at=CASE WHEN staff_lesson_confirmations.active=0 THEN NULL ELSE staff_lesson_confirmations.last_reminded_at END,
+    escalated_at=CASE WHEN staff_lesson_confirmations.active=0 THEN NULL ELSE staff_lesson_confirmations.escalated_at END`)
+    .run(sessionKey, slot.teacher, Number(slot.loc), slot.date, slot.time, slot.elective || '');
+  return sessionKey;
+}
+
+function notifyScheduledTeacher(slot) {
+  const site = STATIONS[Number(slot.loc)];
+  const sessionKey = rememberLessonSession(slot);
+  if (!sessionKey) return;
+  queueStaffNotification({ dedupeKey: `approved-slot:${sessionKey}`, role: 'teacher', teacherName: slot.teacher,
+    timezone: site?.timezone || 'Europe/Moscow',
+    text: `Куратор добавил ваш факультатив в расписание: ${site?.name || 'площадка'}, ${slot.date} в ${slot.time}.` });
+}
+
+function notifyBookedParties(bookingId, booking) {
+  const site = STATIONS[Number(booking.loc)];
+  const timezone = site?.timezone || 'Europe/Moscow';
+  const when = `${booking.date} в ${booking.time}, площадка «${site?.name || 'не указана'}»`;
+  queueStaffNotification({ dedupeKey: `new-booking:${bookingId}`, role: 'curator', timezone,
+    text: `Новая запись на факультатив\n${when}\nВозраст: ${booking.age === 'under' ? 'до 12 лет' : '12+'}\nРодитель: ${booking.parent}\nРебёнок: ${booking.child}\nТелефон: ${booking.phone}` });
+  if (booking.teacher) {
+    queueStaffNotification({ dedupeKey: `teacher-booking:${bookingId}`, role: 'teacher', teacherName: booking.teacher, timezone,
+      text: `На ваш слот записался ребёнок: ${when}.` });
+  }
+}
+
+function queueStaffNotification({ dedupeKey, role, teacherName, text, timezone, actionButtons }) {
+  const recipients = db.prepare(`SELECT platform, external_user_id FROM staff_subscriptions
+    WHERE role=? AND (teacher_name IS ? OR ? IS NULL)`).all(role, teacherName || null, teacherName || null);
+  let queued = 0;
+  for (const recipient of recipients) {
+    const recipientKey = `${dedupeKey}:${recipient.platform}:${recipient.external_user_id}`;
+    if (db.prepare('SELECT 1 FROM staff_notifications WHERE dedupe_key=?').get(recipientKey)) continue;
+    const buttons = (actionButtons || []).map(button => ({
+      text: button.text,
+      callback_data: staffAction({ ...button, role, teacherName, platform: recipient.platform, externalUserId: recipient.external_user_id }),
+    }));
+    db.prepare(`INSERT OR IGNORE INTO staff_notifications
+      (id, dedupe_key, role, teacher_name, platform, external_user_id, text, button_payload, timezone, due_at, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(randomUUID(), recipientKey, role, teacherName || null,
+        recipient.platform, recipient.external_user_id, text, buttons.length ? JSON.stringify([buttons]) : null,
+        timezone || 'Europe/Moscow', new Date().toISOString(), new Date().toISOString());
+    queued++;
+  }
+  return queued;
+}
+
+async function deliverDueStaffNotifications(now = new Date()) {
+  const due = db.prepare(`SELECT * FROM staff_notifications WHERE sent_at IS NULL AND due_at<=? ORDER BY due_at LIMIT 200`).all(now.toISOString());
+  for (const item of due) {
+    if (!withinStaffHours(now, item.timezone)) continue;
+    const staff = db.prepare('SELECT chat_id FROM staff_subscriptions WHERE platform=? AND external_user_id=? AND role=? AND (teacher_name IS ? OR ? IS NULL)')
+      .get(item.platform, item.external_user_id, item.role, item.teacher_name, item.teacher_name);
+    if (!staff) {
+      db.prepare('UPDATE staff_notifications SET sent_at=? WHERE id=?').run(now.toISOString(), item.id);
+      continue;
+    }
+    try {
+      await sendMessage(item.platform, staff.chat_id, item.text, item.external_user_id, item.button_payload ? JSON.parse(item.button_payload) : undefined);
+      db.prepare('UPDATE staff_notifications SET sent_at=? WHERE id=? AND sent_at IS NULL').run(now.toISOString(), item.id);
+    } catch (error) {
+      console.error(`Staff notification delivery failed (${item.id}):`, error.message);
+      db.prepare('UPDATE staff_notifications SET due_at=? WHERE id=?').run(new Date(now.getTime() + 5 * 60_000).toISOString(), item.id);
+    }
+  }
 }
 
 function validateBooking(body) {
@@ -372,34 +572,194 @@ function previousDate(date) {
   return day.toISOString().slice(0, 10);
 }
 
-async function deliverDueReminders() {
+async function deliverDueBookingReminders() {
   const now = new Date();
-  const rows = db.prepare(`SELECT f.*, s.id AS subscriber_id, s.platform, s.chat_id, s.child_name,
-      s.station_code AS subscriber_station
-    FROM facultatives f JOIN subscribers s ON s.station_code = f.station_code AND s.state = 'registered'
-    WHERE f.starts_at > ?`).all(new Date(now.getTime() - 36 * 60 * 60 * 1000).toISOString());
-  const remember = db.prepare(`INSERT OR IGNORE INTO reminder_deliveries
-    (facultative_id, subscriber_id, offset_minutes, sent_at) VALUES (?, ?, ?, ?)`);
-  for (const event of rows) {
-    const station = siteByCode.get(event.station_code);
+  const rows = db.prepare(`SELECT b.id, b.location_index, b.date, b.time, b.booking_json,
+      b.platform, b.external_user_id, b.chat_id, s.chat_id AS subscriber_chat_id
+    FROM booking_requests b
+    JOIN subscribers s ON s.platform = b.platform AND s.external_user_id = b.external_user_id
+    WHERE b.status = 'confirmed' AND s.state = 'registered'
+      AND b.platform IN ('telegram', 'max') AND b.external_user_id IS NOT NULL`).all();
+  const existsDelivery = db.prepare('SELECT 1 FROM booking_reminder_deliveries WHERE booking_id=? AND offset_minutes=?');
+  const remember = db.prepare('INSERT OR IGNORE INTO booking_reminder_deliveries (booking_id, offset_minutes, sent_at) VALUES (?, ?, ?)');
+  for (const booking of rows) {
+    const station = STATIONS[booking.location_index];
     if (!station) continue;
-    const start = new Date(event.starts_at);
-    const localStartDate = dateInTimezone(start, station.timezone);
+    const start = localDateTimeToUtc(booking.date, booking.time, station.timezone);
+    if (Number.isNaN(start.getTime()) || start <= now) continue;
     for (const offset of REMINDER_OFFSETS) {
-      const reminderDate = offset === 0 ? localStartDate : previousDate(localStartDate);
-      const due = localDateTimeToUtc(reminderDate, REMINDER_TIME, station.timezone);
-      if (now < due || now >= new Date(due.getTime() + 60 * 60 * 1000)) continue;
-      const exists = db.prepare(`SELECT 1 FROM reminder_deliveries WHERE facultative_id=? AND subscriber_id=? AND offset_minutes=?`)
-        .get(event.id, event.subscriber_id, offset);
-      if (exists) continue;
-      const when = offset ? 'завтра' : 'сегодня';
-      const text = `Напоминаем: ${when} факультатив «${event.title}» на площадке «${station.name}».`;
+      const due = new Date(start.getTime() - offset * 60 * 1000);
+      // The job runs every minute; a short grace period avoids missing a send on restart.
+      if (now < due || now >= new Date(due.getTime() + 10 * 60 * 1000)) continue;
+      if (existsDelivery.get(booking.id, offset)) continue;
+      const details = JSON.parse(booking.booking_json);
+      const child = details.child || 'ребёнка';
+      const lead = offset === 24 * 60 ? 'через 24 часа' : 'через 2 часа';
+      const [year, month, day] = booking.date.split('-');
+      const dateLabel = `${day}.${month}.${year}`;
+      const text = `Напоминание: ${lead} факультатив для ${child} — ${dateLabel} в ${booking.time}, площадка «${station.name}».`;
       try {
-        await sendMessage(event.platform, event.chat_id, text);
-        remember.run(event.id, event.subscriber_id, offset, now.toISOString());
+        await sendMessage(booking.platform, booking.subscriber_chat_id || booking.chat_id, text, booking.external_user_id);
+        remember.run(booking.id, offset, now.toISOString());
       } catch (error) {
-        console.error(`Reminder delivery failed for ${event.id}:`, error.message);
+        console.error(`Booking reminder delivery failed for ${booking.id}:`, error.message);
       }
+    }
+  }
+}
+
+function nextStaffHour(instant, timezone) {
+  const local = localClock(instant, timezone);
+  if (local.hour >= 23) return localDateTimeToUtc(datePlusDays(local.date, 1), '08:00', timezone);
+  if (local.hour < 8) return localDateTimeToUtc(local.date, '08:00', timezone);
+  return instant;
+}
+
+function dueForStaff(now, due, start, timezone) {
+  const allowed = nextStaffHour(due, timezone);
+  return now >= allowed && now < new Date(allowed.getTime() + 15 * 60_000) && allowed < start && now < start;
+}
+
+function hasStaffNotice(baseKey) {
+  return Boolean(db.prepare(`SELECT 1 FROM staff_notifications WHERE dedupe_key LIKE ? LIMIT 1`).get(`${baseKey}:%`));
+}
+
+async function deliverTeacherLessonReminders(now = new Date()) {
+  const sessions = db.prepare(`SELECT * FROM staff_lesson_confirmations WHERE active=1 ORDER BY date,time`).all();
+  for (const session of sessions) {
+    const site = STATIONS[session.location_index];
+    if (!site) continue;
+    const start = localDateTimeToUtc(session.date, session.time, site.timezone);
+    if (Number.isNaN(start.getTime()) || start <= now) continue;
+    const previousEvening = localDateTimeToUtc(previousDate(session.date), '21:00', site.timezone);
+    const morning = localDateTimeToUtc(session.date, '08:00', site.timezone);
+    const oneHour = new Date(start.getTime() - 60 * 60_000);
+    const label = `${session.elective || 'факультатив'} — ${session.date} в ${session.time}, ${site.name}`;
+    const createAck = () => [{ action: 'lesson_ack', sessionKey: session.session_key, text: 'Принял, буду' }];
+
+    if (!session.confirmed_at) {
+      for (const [phase, due, text] of [
+        ['tomorrow', previousEvening, `Завтра у тебя занятие: ${label}. Не забудь! Подтверди, что придёшь.`],
+        ['today', morning, `Доброе утро! Сегодня у тебя занятие: ${label}. Подтверди, что придёшь.`],
+      ]) {
+        const key = `lesson-reminder:${session.session_key}:${phase}`;
+        if (!hasStaffNotice(key) && dueForStaff(now, due, start, site.timezone)) {
+          const queued = queueStaffNotification({ dedupeKey: key, role: 'teacher', teacherName: session.teacher_name,
+            timezone: site.timezone, text, actionButtons: createAck() });
+          if (queued) db.prepare(`UPDATE staff_lesson_confirmations SET first_notified_at=COALESCE(first_notified_at,?), last_reminded_at=? WHERE session_key=?`)
+            .run(now.toISOString(), now.toISOString(), session.session_key);
+        }
+      }
+    }
+
+    const hourKey = `lesson-reminder:${session.session_key}:one-hour`;
+    if (!hasStaffNotice(hourKey) && dueForStaff(now, oneHour, start, site.timezone)) {
+      const text = `До занятия один час: ${label}.${session.confirmed_at ? '' : ' Подтверди, что придёшь.'}`;
+      const queued = queueStaffNotification({ dedupeKey: hourKey, role: 'teacher', teacherName: session.teacher_name,
+        timezone: site.timezone, text, actionButtons: session.confirmed_at ? [] : createAck() });
+      if (queued && !session.confirmed_at) db.prepare('UPDATE staff_lesson_confirmations SET last_reminded_at=? WHERE session_key=?')
+        .run(now.toISOString(), session.session_key);
+    }
+
+    if (!session.confirmed_at && session.last_reminded_at) {
+      const repeatDue = nextStaffHour(new Date(new Date(session.last_reminded_at).getTime() + 60 * 60_000), site.timezone);
+      const repeatKey = `lesson-reminder:${session.session_key}:repeat:${repeatDue.toISOString().slice(0,16)}`;
+      if (!hasStaffNotice(repeatKey) && now >= repeatDue && repeatDue < start && now < start) {
+        const queued = queueStaffNotification({ dedupeKey: repeatKey, role: 'teacher', teacherName: session.teacher_name,
+          timezone: site.timezone, text: `Напоминание: нужно подтвердить, что ты придёшь на занятие ${label}.`, actionButtons: createAck() });
+        if (queued) db.prepare('UPDATE staff_lesson_confirmations SET last_reminded_at=? WHERE session_key=?')
+          .run(now.toISOString(), session.session_key);
+      }
+    }
+
+    if (!session.confirmed_at && !session.escalated_at) {
+      const alertDue = nextStaffHour(new Date(start.getTime() - 4 * 60 * 60_000), site.timezone);
+      if (now >= alertDue && alertDue < start && now < start) {
+        const queued = queueStaffNotification({ dedupeKey: `lesson-unconfirmed:${session.session_key}`, role: 'curator',
+          timezone: site.timezone,
+          text: `Преподаватель ${session.teacher_name} не подтвердил присутствие на занятии ${label}.` });
+        if (queued) db.prepare('UPDATE staff_lesson_confirmations SET escalated_at=? WHERE session_key=?')
+          .run(now.toISOString(), session.session_key);
+      }
+    }
+  }
+}
+
+function upcomingMonday(date) {
+  return datePlusDays(mondayOf(date), 7);
+}
+
+function weeklySlotsPreview(teacherName, weekStart) {
+  const sourceStart = datePlusDays(weekStart, -14), sourceEnd = datePlusDays(sourceStart, 6);
+  const rows = db.prepare(`SELECT location_index AS loc,date,time FROM schedule_slots
+    WHERE teacher=? AND date BETWEEN ? AND ? ORDER BY date,time`).all(teacherName, sourceStart, sourceEnd);
+  if (!rows.length) return 'На предыдущей неделе слотов в расписании не нашёл.';
+  const days = ['воскресенье','понедельник','вторник','среду','четверг','пятницу','субботу'];
+  const labels = rows.map(row => {
+    const day = new Date(`${row.date}T12:00:00Z`).getUTCDay();
+    const place = STATIONS[row.loc]?.name.split(' — ')[0] || 'площадка';
+    return `${days[day]} в ${row.time} · ${place}`;
+  });
+  return `На предыдущей неделе были слоты: ${labels.join('; ')}. Повторить на следующей?`;
+}
+
+function hasTeacherWeekSubmission(teacherName, weekStart) {
+  return Boolean(db.prepare(`SELECT 1 FROM teacher_slot_proposals WHERE teacher_name=? AND week_start=? LIMIT 1`)
+    .get(teacherName, weekStart));
+}
+
+async function deliverWeeklyTeacherPrompts(now = new Date()) {
+  const local = localClock(now, 'Europe/Moscow');
+  if (local.weekday === 'Wed' && local.hour >= 10 || local.weekday === 'Thu' && local.hour < 12) {
+    const weekStart = upcomingMonday(local.date);
+    const names = db.prepare(`SELECT name AS teacher FROM teachers UNION SELECT DISTINCT teacher FROM schedule_slots WHERE teacher<>''
+      UNION SELECT DISTINCT teacher_name AS teacher FROM staff_subscriptions WHERE role='teacher' AND teacher_name IS NOT NULL`).all().map(row => row.teacher);
+    const dueAt = new Date().toISOString();
+    for (const teacherName of names) {
+      const insert = db.prepare(`INSERT OR IGNORE INTO teacher_weekly_prompts(teacher_name,week_start,requested_at)
+        VALUES(?,?,?)`).run(teacherName, weekStart, dueAt);
+      if (!insert.changes) continue;
+      const text = `${weeklySlotsPreview(teacherName, weekStart)}\nЕсли всё верно, нажми «Повторить слоты». Иначе выбери «Отметить новые».`;
+      queueStaffNotification({ dedupeKey: `weekly-prompt:${teacherName}:${weekStart}`, role: 'teacher', teacherName,
+        timezone: 'Europe/Moscow', text, actionButtons: [
+          { action: 'week_repeat', weekStart, text: 'Повторить слоты' },
+          { action: 'week_edit', weekStart, text: 'Отметить новые' },
+        ] });
+    }
+  }
+
+  const prompts = db.prepare(`SELECT * FROM teacher_weekly_prompts WHERE response IS NULL OR response='edit'`).all();
+  for (const prompt of prompts) {
+    if (hasTeacherWeekSubmission(prompt.teacher_name, prompt.week_start)) continue;
+    const weekMonday = new Date(`${prompt.week_start}T12:00:00Z`);
+    weekMonday.setUTCDate(weekMonday.getUTCDate() - 7);
+    const wednesday = datePlusDays(mondayOf(weekMonday.toISOString().slice(0,10)), 2);
+    const thursday = datePlusDays(wednesday, 1);
+    const checkpoints = [
+      [`${wednesday}T18:00`, `weekly-reminder:${prompt.teacher_name}:${prompt.week_start}:wed-evening`],
+      [`${thursday}T09:00`, `weekly-reminder:${prompt.teacher_name}:${prompt.week_start}:thu-morning`],
+      [`${thursday}T11:00`, `weekly-reminder:${prompt.teacher_name}:${prompt.week_start}:thu-last`],
+    ];
+    for (const [localDue, key] of checkpoints) {
+      const due = localDateTimeToUtc(localDue.slice(0,10), localDue.slice(11)+':00', 'Europe/Moscow');
+      if (now < due || now >= new Date(due.getTime()+15*60_000) || hasStaffNotice(key)) continue;
+      queueStaffNotification({ dedupeKey: key, role: 'teacher', teacherName: prompt.teacher_name, timezone: 'Europe/Moscow',
+        text: hasTeacherWeekSubmission(prompt.teacher_name, prompt.week_start)
+          ? `Не забудь проверить отправленные слоты на неделю с ${prompt.week_start}.`
+          : `Пожалуйста, внеси слоты на неделю с ${prompt.week_start}. Их можно повторить или отметить новые в кабинете.` ,
+        actionButtons: [
+          { action: 'week_repeat', weekStart: prompt.week_start, text: 'Повторить слоты' },
+          { action: 'week_edit', weekStart: prompt.week_start, text: 'Отметить новые' },
+        ] });
+    }
+
+    const deadlineDate = datePlusDays(prompt.week_start, -4), deadline = localDateTimeToUtc(deadlineDate, '12:00', 'Europe/Moscow');
+    if (now >= deadline && !prompt.escalated_at && !hasTeacherWeekSubmission(prompt.teacher_name, prompt.week_start)) {
+      const queued = queueStaffNotification({ dedupeKey: `weekly-missing:${prompt.teacher_name}:${prompt.week_start}`,
+        role: 'curator', timezone: 'Europe/Moscow',
+        text: `Преподаватель ${prompt.teacher_name} не внёс слоты на неделю с ${prompt.week_start} до четверга, 12:00.` });
+      if (queued) db.prepare('UPDATE teacher_weekly_prompts SET escalated_at=? WHERE teacher_name=? AND week_start=?')
+        .run(now.toISOString(), prompt.teacher_name, prompt.week_start);
     }
   }
 }
@@ -422,14 +782,19 @@ async function handleIncoming({ platform, externalUserId, chatId, text, startPay
   if (startPayload?.startsWith('book_')) {
     const now = new Date().toISOString();
     const tokenHash = bookingTokenHash(startPayload);
-    const request = db.prepare(`SELECT * FROM booking_requests WHERE token_hash = ? AND status = 'pending' AND expires_at > ?`)
+    const request = db.prepare(`SELECT * FROM booking_requests WHERE token_hash = ? AND status IN ('pending','confirmed') AND expires_at > ?`)
       .get(tokenHash, now);
     if (!request) {
       await sendMessage(platform, chatId, 'Ссылка для подтверждения записи недействительна или устарела. Вернитесь на сайт и создайте новую запись.');
       return;
     }
-    const updated = db.prepare(`UPDATE booking_requests SET status = 'confirmed', platform = ?, external_user_id = ?, chat_id = ?, confirmed_at = ?
-      WHERE id = ? AND status = 'pending' AND expires_at > ?`).run(platform, String(externalUserId), String(chatId), now, request.id, now);
+    if (request.external_user_id && (request.platform !== platform || request.external_user_id !== String(externalUserId))) {
+      await sendMessage(platform, chatId, 'Эта запись уже привязана к другому аккаунту бота. Если это ошибка, напишите куратору.');
+      return;
+    }
+    const updated = db.prepare(`UPDATE booking_requests SET status = 'confirmed', platform = ?, external_user_id = ?, chat_id = ?, confirmed_at = COALESCE(confirmed_at, ?)
+      WHERE id = ? AND status IN ('pending','confirmed') AND expires_at > ? AND (external_user_id IS NULL OR (platform=? AND external_user_id=?))`)
+      .run(platform, String(externalUserId), String(chatId), now, request.id, now, platform, String(externalUserId));
     if (!updated.changes) {
       await sendMessage(platform, chatId, 'Эта запись уже подтверждена или время подтверждения истекло.');
       return;
@@ -477,7 +842,89 @@ async function handleIncoming({ platform, externalUserId, chatId, text, startPay
   if (incoming === '/help') await sendMessage(platform, chatId, 'Я присылаю напоминания о факультативах и новости Алгоритмики. Чтобы изменить данные, отправьте /start.');
 }
 
+async function answerBotCallback(platform, callbackId) {
+  if (!callbackId) return;
+  try {
+    const url = platform === 'telegram'
+      ? `https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/answerCallbackQuery`
+      : `https://platform-api2.max.ru/answers?callback_id=${encodeURIComponent(callbackId)}`;
+    const body = platform === 'telegram' ? { callback_query_id: callbackId } : {};
+    await fetch(url, { method: 'POST', headers: platform === 'telegram'
+      ? { 'content-type': 'application/json' }
+      : { Authorization: process.env.MAX_BOT_TOKEN, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  } catch (error) {
+    console.error(`${platform} callback acknowledgement failed:`, error.message);
+  }
+}
+
+async function handleStaffCallback({ platform, externalUserId, chatId, callbackId, callbackData }) {
+  await answerBotCallback(platform, callbackId);
+  if (!externalUserId || !callbackData) return;
+  const now = new Date().toISOString();
+  const tokenHash = bookingTokenHash(callbackData);
+  const action = db.prepare(`SELECT * FROM staff_actions WHERE token_hash=? AND platform=? AND external_user_id=? AND used_at IS NULL AND expires_at>?`)
+    .get(tokenHash, platform, String(externalUserId), now);
+  if (!action) {
+    if (chatId) await sendMessage(platform, chatId, 'Эта кнопка устарела. Откройте последнее сообщение от бота и нажмите кнопку там.');
+    return;
+  }
+  const staff = db.prepare('SELECT role, teacher_name FROM staff_subscriptions WHERE platform=? AND external_user_id=?')
+    .get(platform, String(externalUserId));
+  if (!staff || staff.role !== action.role || (action.teacher_name && staff.teacher_name !== action.teacher_name)) return;
+  db.prepare('UPDATE staff_actions SET used_at=? WHERE token_hash=? AND used_at IS NULL').run(now, tokenHash);
+
+  if (action.action === 'lesson_ack' && action.session_key && action.role === 'teacher') {
+    const result = db.prepare('UPDATE staff_lesson_confirmations SET confirmed_at=COALESCE(confirmed_at, ?) WHERE session_key=? AND teacher_name=?')
+      .run(now, action.session_key, staff.teacher_name);
+    await sendMessage(platform, chatId, result.changes ? 'Спасибо, отметку о присутствии принял.' : 'Не нашёл занятие для подтверждения. Напишите куратору, если это занятие актуально.');
+    return;
+  }
+
+  if (action.action === 'week_repeat' && action.week_start && action.role === 'teacher') {
+    const sourceStart = datePlusDays(action.week_start, -14), sourceEnd = datePlusDays(sourceStart, 6);
+    const rows = db.prepare(`SELECT location_index, age_group, date, time FROM schedule_slots
+      WHERE teacher=? AND date BETWEEN ? AND ? ORDER BY date, time`).all(staff.teacher_name, sourceStart, sourceEnd);
+    const addProposal = db.prepare(`INSERT INTO teacher_slot_proposals
+      (id, teacher_name, week_start, location_index, age_group, date, time, status, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+      ON CONFLICT(teacher_name,week_start,location_index,age_group,date,time) DO UPDATE SET
+      status=CASE WHEN teacher_slot_proposals.status='rejected' THEN 'pending' ELSE teacher_slot_proposals.status END,
+      created_at=CASE WHEN teacher_slot_proposals.status='rejected' THEN excluded.created_at ELSE teacher_slot_proposals.created_at END`);
+    let copied = 0;
+    for (const row of rows) {
+      const nextDate = datePlusDays(row.date, 14);
+      const result = addProposal.run(randomUUID(), staff.teacher_name, action.week_start, row.location_index,
+        row.age_group, nextDate, row.time, now);
+      copied += result.changes;
+    }
+    const response = copied ? 'repeat' : 'edit';
+    db.prepare(`INSERT INTO teacher_weekly_prompts(teacher_name, week_start, requested_at, responded_at, response)
+      VALUES(?,?,?,?,?) ON CONFLICT(teacher_name, week_start) DO UPDATE SET responded_at=excluded.responded_at, response=excluded.response`)
+      .run(staff.teacher_name, action.week_start, now, now, response);
+    const editUrl = copied ? '' : teacherAvailabilityUrl(staff.teacher_name, action.week_start);
+    await sendMessage(platform, chatId, copied
+      ? `Слоты на неделю с ${action.week_start} скопированы и отправлены куратору на подтверждение (${copied} позиций).`
+      : `В расписании за предыдущую неделю слотов не нашёл. ${editUrl ? `Отметь новые здесь: ${editUrl}` : 'Попроси куратора открыть форму внесения слотов.'}`);
+    return;
+  }
+
+  if (action.action === 'week_edit' && action.week_start && action.role === 'teacher') {
+    db.prepare(`INSERT INTO teacher_weekly_prompts(teacher_name, week_start, requested_at, responded_at, response)
+      VALUES(?,?,?,?,'edit') ON CONFLICT(teacher_name, week_start) DO UPDATE SET responded_at=excluded.responded_at, response='edit'`)
+      .run(staff.teacher_name, action.week_start, now, now);
+    const url = teacherAvailabilityUrl(staff.teacher_name, action.week_start);
+    await sendMessage(platform, chatId, url
+      ? `Отметь доступное время на неделю с ${action.week_start}: ${url}`
+      : 'Ссылка на кабинет ещё не настроена. Попроси куратора выдать приглашение для внесения слотов.');
+  }
+}
+
 function parseTelegram(update) {
+  if (update.callback_query) {
+    const callback = update.callback_query;
+    return { callback: true, platform: 'telegram', externalUserId: callback.from?.id,
+      chatId: callback.message?.chat?.id, callbackId: callback.id, callbackData: callback.data };
+  }
   const message = update.message || update.edited_message;
   if (!message) return null;
   const text = message.text || '';
@@ -490,6 +937,10 @@ function parseTelegram(update) {
 }
 
 function parseMax(update) {
+  if (update.update_type === 'message_callback') {
+    return { callback: true, platform: 'max', externalUserId: update.callback?.user?.user_id,
+      chatId: update.message?.recipient?.chat_id, callbackId: update.callback?.callback_id, callbackData: update.callback?.payload };
+  }
   if (update.update_type === 'bot_started') {
     return {
       platform: 'max', externalUserId: update.user?.user_id,
@@ -640,7 +1091,14 @@ const server = createServer(async (req, res) => {
         }
         const inheritedCapacity = db.prepare('SELECT MAX(capacity) AS capacity FROM schedule_slots WHERE location_index=? AND date=? AND time=?').get(loc, slot.date, slot.time).capacity || venueById(loc).capacity;
         saveSlot.run(loc, slot.age, slot.date, slot.time,
-          String(slot.elective || '').slice(0, 100), String(slot.teacher || '').slice(0, 100), inheritedCapacity);
+          normalized.elective.slice(0, 100), normalized.teacher.slice(0, 100), inheritedCapacity);
+        if (previous?.teacher && (previous.teacher !== normalized.teacher || previous.elective !== normalized.elective)) {
+          const oldKey = lessonSessionKey({ loc, date: slot.date, time: slot.time, teacher: previous.teacher, elective: previous.elective });
+          const remains = db.prepare(`SELECT 1 FROM schedule_slots WHERE location_index=? AND date=? AND time=? AND teacher=? AND elective=? LIMIT 1`)
+            .get(loc, slot.date, slot.time, previous.teacher, previous.elective);
+          if (!remains) db.prepare('UPDATE staff_lesson_confirmations SET active=0 WHERE session_key=?').run(oldKey);
+        }
+        if (!previous || previous.teacher !== normalized.teacher || previous.elective !== normalized.elective) notifyScheduledTeacher(normalized);
       }
       return json(res, 200, { saved: body.slots.length });
     }
@@ -956,7 +1414,6 @@ const server = createServer(async (req, res) => {
       if (!slot) return json(res, 409, { error: 'Это время уже недоступно. Обновите страницу и выберите свободный слот.' });
       const now = new Date();
       const createdAt = now.toISOString();
-      const expiresAt = new Date(now.getTime() + 15 * 60 * 1000).toISOString();
       db.prepare("UPDATE booking_requests SET status = 'expired' WHERE status = 'pending' AND expires_at <= ?").run(createdAt);
       if (phoneAlreadyBooked(body, createdAt)) {
         return json(res, 409, { error: 'Этот номер телефона уже записан на выбранное время.' });
@@ -971,6 +1428,8 @@ const server = createServer(async (req, res) => {
       const id = randomUUID();
       const payload = `book_${randomBytes(18).toString('base64url')}`;
       const tokenHash = bookingTokenHash(payload);
+      const station = STATIONS[Number(body.loc)];
+      const expiresAt = localDateTimeToUtc(body.date, body.time, station?.timezone || 'Europe/Moscow').toISOString();
       const booking = {
         loc: Number(body.loc), age: body.age, date: body.date, time: body.time,
         elective: slot.elective, teacher: slot.teacher,
@@ -980,6 +1439,7 @@ const server = createServer(async (req, res) => {
         (id, token_hash, status, location_index, age_group, date, time, booking_json, created_at, expires_at, confirmed_at)
         VALUES (?, ?, 'confirmed', ?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(id, tokenHash, booking.loc, booking.age, booking.date, booking.time, JSON.stringify(booking), createdAt, expiresAt, createdAt);
+      notifyBookedParties(id, booking);
       return json(res, 201, {
         requestId: id,
         links: {
@@ -1040,7 +1500,8 @@ const server = createServer(async (req, res) => {
       }
       const update = await readBody(req);
       const incoming = parseTelegram(update);
-      if (incoming) await handleIncoming(incoming);
+      if (incoming?.callback) await handleStaffCallback(incoming);
+      else if (incoming) await handleIncoming(incoming);
       return json(res, 200, { ok: true });
     }
 
@@ -1051,7 +1512,8 @@ const server = createServer(async (req, res) => {
       }
       const update = await readBody(req);
       const incoming = parseMax(update);
-      if (incoming) await handleIncoming(incoming);
+      if (incoming?.callback) await handleStaffCallback(incoming);
+      else if (incoming) await handleIncoming(incoming);
       return json(res, 200, { ok: true });
     }
 
