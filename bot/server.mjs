@@ -64,6 +64,7 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS teacher_weekly_prompts (
     teacher_name TEXT NOT NULL, week_start TEXT NOT NULL, requested_at TEXT NOT NULL,
     responded_at TEXT, response TEXT, last_reminded_at TEXT, escalated_at TEXT,
+    source TEXT NOT NULL DEFAULT 'automatic',
     PRIMARY KEY(teacher_name, week_start)
   );
   CREATE TABLE IF NOT EXISTS booking_requests (
@@ -104,6 +105,7 @@ addColumn('teachers', "phone TEXT NOT NULL DEFAULT ''");
 addColumn('teachers', "telegram TEXT NOT NULL DEFAULT ''");
 addColumn('teachers', "note TEXT NOT NULL DEFAULT ''");
 addColumn('schedule_slots', 'duration INTEGER NOT NULL DEFAULT 60');
+addColumn('teacher_weekly_prompts', "source TEXT NOT NULL DEFAULT 'automatic'");
 
 // Предложения педагогов: одна строка = педагог + площадка + дата + 30-минутная ячейка.
 // status: open — предложено и не распределено; confirmed — вошло в подтверждённое занятие;
@@ -418,12 +420,16 @@ function rememberLessonSession(slot) {
 }
 
 function notifyScheduledTeacher(slot) {
-  const site = STATIONS[Number(slot.loc)];
+  // Подтверждение и напоминания нужны только после записи ребёнка на слот.
   const sessionKey = rememberLessonSession(slot);
   if (!sessionKey) return;
-  queueStaffNotification({ dedupeKey: `approved-slot:${sessionKey}`, role: 'teacher', teacherName: slot.teacher,
+  const occupied = db.prepare("SELECT COUNT(*) AS count FROM booking_requests WHERE location_index=? AND date=? AND time=? AND status='confirmed'")
+    .get(Number(slot.loc), slot.date, slot.time).count;
+  if (!occupied) return;
+  const site = STATIONS[Number(slot.loc)];
+  queueStaffNotification({ dedupeKey: `approved-booked-slot:${sessionKey}`, role: 'teacher', teacherName: slot.teacher,
     timezone: site?.timezone || 'Europe/Moscow',
-    text: `Куратор добавил ваш факультатив в расписание: ${site?.name || 'площадка'}, ${slot.date} в ${slot.time}.` });
+    text: `В расписание добавлен ваш факультатив, на который уже записан ребёнок: ${site?.name || 'площадка'}, ${slot.date} в ${slot.time}.` });
 }
 
 function notifyBookedParties(bookingId, booking) {
@@ -433,6 +439,13 @@ function notifyBookedParties(bookingId, booking) {
   queueStaffNotification({ dedupeKey: `new-booking:${bookingId}`, role: 'curator', timezone,
     text: `Новая запись на факультатив\n${when}\nВозраст: ${booking.age === 'under' ? 'до 12 лет' : '12+'}\nРодитель: ${booking.parent}\nРебёнок: ${booking.child}\nТелефон: ${booking.phone}` });
   if (booking.teacher) {
+    const sessionKey = rememberLessonSession({ loc: booking.loc, date: booking.date, time: booking.time,
+      teacher: booking.teacher, elective: booking.elective || '' });
+    const occupied = db.prepare("SELECT COUNT(*) AS count FROM booking_requests WHERE location_index=? AND date=? AND time=? AND status='confirmed'")
+      .get(Number(booking.loc), booking.date, booking.time).count;
+    if (sessionKey && occupied === 1) db.prepare(`UPDATE staff_lesson_confirmations SET
+      confirmed_at=NULL, first_notified_at=NULL, last_reminded_at=NULL, escalated_at=NULL
+      WHERE session_key=?`).run(sessionKey);
     queueStaffNotification({ dedupeKey: `teacher-booking:${bookingId}`, role: 'teacher', teacherName: booking.teacher, timezone,
       text: `На ваш слот записался ребёнок: ${when}.` });
   }
@@ -605,7 +618,9 @@ function hasStaffNotice(baseKey) {
 }
 
 async function deliverTeacherLessonReminders(now = new Date()) {
-  const sessions = db.prepare(`SELECT * FROM staff_lesson_confirmations WHERE active=1 ORDER BY date,time`).all();
+  const sessions = db.prepare(`SELECT s.* FROM staff_lesson_confirmations s WHERE s.active=1 AND EXISTS (
+      SELECT 1 FROM booking_requests b WHERE b.location_index=s.location_index AND b.date=s.date AND b.time=s.time AND b.status='confirmed'
+    ) ORDER BY s.date,s.time`).all();
   for (const session of sessions) {
     const site = STATIONS[session.location_index];
     if (!site) continue;
@@ -699,8 +714,10 @@ async function deliverWeeklyTeacherPrompts(now = new Date()) {
       UNION SELECT DISTINCT teacher_name AS teacher FROM staff_subscriptions WHERE role='teacher' AND teacher_name IS NOT NULL`).all().map(row => row.teacher);
     const dueAt = new Date().toISOString();
     for (const teacherName of names) {
-      db.prepare(`INSERT OR IGNORE INTO teacher_weekly_prompts(teacher_name,week_start,requested_at)
-        VALUES(?,?,?)`).run(teacherName, weekStart, dueAt);
+      if (db.prepare("SELECT 1 FROM teacher_weekly_prompts WHERE teacher_name=? AND week_start=? AND source='manual'")
+        .get(teacherName, weekStart)) continue;
+      db.prepare(`INSERT OR IGNORE INTO teacher_weekly_prompts(teacher_name,week_start,requested_at,source)
+        VALUES(?,?,?,'automatic')`).run(teacherName, weekStart, dueAt);
       const text = `${weeklySlotsPreview(teacherName, weekStart)}\nЕсли всё верно, нажми «Повторить слоты». Иначе выбери «Отметить новые».`;
       queueStaffNotification({ dedupeKey: `weekly-prompt:${teacherName}:${weekStart}`, role: 'teacher', teacherName,
         timezone: 'Europe/Moscow', text, actionButtons: [
@@ -710,7 +727,7 @@ async function deliverWeeklyTeacherPrompts(now = new Date()) {
     }
   }
 
-  const prompts = db.prepare(`SELECT * FROM teacher_weekly_prompts WHERE response IS NULL OR response='edit'`).all();
+  const prompts = db.prepare(`SELECT * FROM teacher_weekly_prompts WHERE source='automatic' AND (response IS NULL OR response='edit')`).all();
   for (const prompt of prompts) {
     if (hasTeacherWeekSubmission(prompt.teacher_name, prompt.week_start)) continue;
     const weekMonday = new Date(`${prompt.week_start}T12:00:00Z`);
@@ -1178,6 +1195,35 @@ const server = createServer(async (req, res) => {
       if (teacherNameTaken(data.name)) return json(res, 409, { error: 'Такой преподаватель уже есть в списке.' });
       db.prepare('INSERT INTO teachers (name, phone, telegram, note) VALUES (?, ?, ?, ?)').run(data.name, data.phone, data.telegram, data.note);
       return json(res, 201, data);
+    }
+
+    if (req.method === 'POST' && path === '/api/staff/weekly-prompts') {
+      if (!needsRole(req, res, ['curator'])) return;
+      const body = await readBody(req);
+      const weekStart = upcomingMonday(localClock(new Date(), 'Europe/Moscow').date);
+      const names = db.prepare(`SELECT name AS teacher FROM teachers UNION SELECT DISTINCT teacher FROM schedule_slots WHERE teacher<>''
+        UNION SELECT DISTINCT teacher_name AS teacher FROM staff_subscriptions WHERE role='teacher' AND teacher_name IS NOT NULL`)
+        .all().map(row => row.teacher);
+      const teacherName = typeof body.teacherName === 'string' ? body.teacherName.trim() : '';
+      if (teacherName && !names.includes(teacherName)) return json(res, 400, { error: 'teacher_not_found' });
+      const selected = teacherName ? [teacherName] : names;
+      if (!selected.length) return json(res, 400, { error: 'no_teachers' });
+      const now = new Date().toISOString();
+      const savePrompt = db.prepare(`INSERT INTO teacher_weekly_prompts
+        (teacher_name,week_start,requested_at,responded_at,response,last_reminded_at,escalated_at,source)
+        VALUES(?,?,?,NULL,NULL,NULL,NULL,'manual') ON CONFLICT(teacher_name,week_start) DO UPDATE SET
+        requested_at=excluded.requested_at,responded_at=NULL,response=NULL,last_reminded_at=NULL,escalated_at=NULL,source='manual'`);
+      let queued = 0;
+      for (const name of selected) {
+        savePrompt.run(name, weekStart, now);
+        const text = `${weeklySlotsPreview(name, weekStart)}\nКуратор просит внести слоты на неделю с ${weekStart}. Если всё верно, нажми «Повторить слоты». Иначе выбери «Отметить новые».`;
+        queued += queueStaffNotification({ dedupeKey: `weekly-prompt:manual:${randomUUID()}:${name}:${weekStart}`,
+          role: 'teacher', teacherName: name, timezone: 'Europe/Moscow', text, actionButtons: [
+            { action: 'week_repeat', weekStart, text: 'Повторить слоты' },
+            { action: 'week_edit', weekStart, text: 'Отметить новые' },
+          ] });
+      }
+      return json(res, 200, { weekStart, requested: selected.length, queued });
     }
 
     if (req.method === 'PUT' && path === '/api/teachers') {
