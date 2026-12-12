@@ -258,9 +258,8 @@ function readTeacherBody(body) {
 
 const PORT = Number(process.env.PORT || 8080);
 const siteByCode = new Map(STATIONS.map((site, index) => [site.code, { ...site, index: index + 1 }]));
-const intensiveCities = [...new Set(STATIONS.filter(site => site.code !== 'online')
-  .map(site => site.name.split(' — ')[1]?.split(',')[0] || site.name.split(' — ')[0])
-  .map(city => city === 'Санкт-Петербург' ? 'Санкт Петербург' : city))];
+const intensiveCityByPrefix = [['krasnodar-', 'Краснодар'], ['nefteyugansk-', 'Нефтеюганск'], ['spb-', 'Санкт Петербург']];
+const intensiveCities = [...new Set(STATIONS.map(site => intensiveCityByPrefix.find(([prefix]) => site.code.startsWith(prefix))?.[1]).filter(Boolean))];
 const adminKey = process.env.ADMIN_API_KEY;
 const curatorPassword = process.env.CURATOR_PASSWORD;
 const teacherPassword = process.env.TEACHER_PASSWORD;
