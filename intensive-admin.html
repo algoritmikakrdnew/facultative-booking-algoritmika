@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#6748f5" />
+  <title>Заявки на интенсивы — Алгоритмика</title>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap');
+    :root{font-family:Manrope,Inter,system-ui,sans-serif;color:#211d35;background:#f8f7fc;font-size:14px}*{box-sizing:border-box}body{margin:0}.shell{max-width:1000px;margin:0 auto;padding:40px 24px}.eyebrow{font-size:11px;font-weight:800;letter-spacing:1.5px;color:#6748f5;text-transform:uppercase;margin:0 0 8px}h1{font-size:30px;letter-spacing:-.8px;margin:0 0 7px}.sub{color:#77748a;margin:0 0 25px}.panel{background:#fff;border:1px solid #eeebf4;border-radius:20px;padding:24px;box-shadow:0 14px 48px #30205a12}.row{display:flex;gap:10px;align-items:center;margin-bottom:18px}.input{height:48px;width:min(100%,360px);border:1px solid #e9e6f2;border-radius:12px;padding:0 14px;font:inherit}.button{height:46px;border:0;border-radius:12px;padding:0 17px;background:#6748f5;color:#fff;font:inherit;font-weight:800;cursor:pointer}.button.secondary{background:#f1edff;color:#4d32dd}.button:disabled{opacity:.55;cursor:wait}.hint{color:#77748a;margin:12px 0 0}.error{color:#a3372c}.count{font-weight:800;margin:0 0 12px}.table-wrap{overflow:auto}table{width:100%;border-collapse:collapse;text-align:left}th,td{padding:13px 12px;border-bottom:1px solid #eeeaf5;vertical-align:top}th{color:#77748a;font-size:12px}td:first-child{white-space:nowrap}.empty{padding:28px;text-align:center;color:#77748a}@media(max-width:600px){.shell{padding:24px 14px}h1{font-size:25px}.panel{padding:17px}.row{align-items:stretch;flex-direction:column}.input,.button{width:100%}table{min-width:550px}}
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <p class="eyebrow">Управление школой</p>
+    <h1>Заявки на интенсивы</h1>
+    <p class="sub">Время подачи, город и имя записавшегося.</p>
+    <section class="panel">
+      <form id="loginForm" class="row"><input class="input" id="password" type="password" autocomplete="current-password" placeholder="Пароль куратора" required /><button class="button" type="submit">Войти</button></form>
+      <p class="hint error" id="loginError" hidden>Пароль не подошёл или сервер недоступен.</p>
+      <div id="records" hidden><div class="row"><button class="button secondary" id="refresh" type="button">Обновить список</button><button class="button secondary" id="logout" type="button">Выйти</button></div><p class="count" id="count"></p><div class="table-wrap"><table><thead><tr><th>Время записи</th><th>Город</th><th>Имя</th></tr></thead><tbody id="rows"></tbody></table></div></div>
+    </section>
+  </main>
+  <script>
+    let curatorPassword='';const loginForm=document.querySelector('#loginForm'),records=document.querySelector('#records'),rows=document.querySelector('#rows'),error=document.querySelector('#loginError');
+    function displayTime(value){return new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',dateStyle:'short',timeStyle:'short'}).format(new Date(value))}
+    async function loadBookings(){const response=await fetch('/api/intensive-bookings',{headers:{authorization:`Bearer ${curatorPassword}`}});if(response.status===401||response.status===403)throw new Error();if(!response.ok)throw new Error();const data=await response.json();rows.replaceChildren();for(const item of data){const tr=document.createElement('tr');for(const value of [displayTime(item.createdAt),item.city,item.name]){const td=document.createElement('td');td.textContent=value;tr.append(td)}rows.append(tr)}document.querySelector('#count').textContent=`Всего заявок: ${data.length}`;if(!data.length){const tr=document.createElement('tr'),td=document.createElement('td');td.colSpan=3;td.className='empty';td.textContent='Заявок пока нет.';tr.append(td);rows.append(tr)}}
+    loginForm.addEventListener('submit',async event=>{event.preventDefault();curatorPassword=document.querySelector('#password').value;error.hidden=true;try{await loadBookings();loginForm.hidden=true;records.hidden=false}catch{curatorPassword='';error.hidden=false}});
+    document.querySelector('#refresh').addEventListener('click',async()=>{try{await loadBookings()}catch{error.textContent='Не удалось загрузить заявки. Войдите снова.';error.hidden=false}});
+    document.querySelector('#logout').addEventListener('click',()=>{curatorPassword='';document.querySelector('#password').value='';records.hidden=true;loginForm.hidden=false;error.hidden=true});
+  </script>
+</body>
+</html>

@@ -73,6 +73,9 @@ db.exec(`
     booking_json TEXT NOT NULL, platform TEXT, external_user_id TEXT, chat_id TEXT,
     created_at TEXT NOT NULL, expires_at TEXT NOT NULL, confirmed_at TEXT
   );
+  CREATE TABLE IF NOT EXISTS intensive_bookings (
+    id TEXT PRIMARY KEY, city TEXT NOT NULL, name TEXT NOT NULL, created_at TEXT NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS schedule_slots (
     location_index INTEGER NOT NULL, age_group TEXT NOT NULL, date TEXT NOT NULL, time TEXT NOT NULL,
     elective TEXT NOT NULL DEFAULT '', teacher TEXT NOT NULL DEFAULT '', capacity INTEGER NOT NULL DEFAULT 10,
@@ -255,6 +258,9 @@ function readTeacherBody(body) {
 
 const PORT = Number(process.env.PORT || 8080);
 const siteByCode = new Map(STATIONS.map((site, index) => [site.code, { ...site, index: index + 1 }]));
+const intensiveCities = [...new Set(STATIONS.filter(site => site.code !== 'online')
+  .map(site => site.name.split(' — ')[1]?.split(',')[0] || site.name.split(' — ')[0])
+  .map(city => city === 'Санкт-Петербург' ? 'Санкт Петербург' : city))];
 const adminKey = process.env.ADMIN_API_KEY;
 const curatorPassword = process.env.CURATOR_PASSWORD;
 const teacherPassword = process.env.TEACHER_PASSWORD;
@@ -991,6 +997,37 @@ const server = createServer(async (req, res) => {
     if (req.method === 'GET' && (path === '/' || path === '/index.html')) {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       return res.end(readFileSync(join(here, '..', 'index.html')));
+    }
+
+    if (req.method === 'GET' && path === '/intensive-form.html') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      return res.end(readFileSync(join(here, '..', 'intensive-form.html')));
+    }
+
+    if (req.method === 'GET' && path === '/intensive-admin.html') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      return res.end(readFileSync(join(here, '..', 'intensive-admin.html')));
+    }
+
+    if (req.method === 'GET' && path === '/api/intensive-cities') return json(res, 200, intensiveCities);
+
+    if (req.method === 'POST' && path === '/api/intensive-bookings') {
+      const body = await readBody(req);
+      const city = String(body.city || '').trim();
+      const name = String(body.name || '').trim().replace(/\s+/g, ' ');
+      if (!intensiveCities.includes(city) || name.length < 2 || name.length > 120) {
+        return json(res, 400, { error: 'Укажите город и имя (от 2 до 120 символов).' });
+      }
+      const id = randomUUID(), createdAt = new Date().toISOString();
+      db.prepare('INSERT INTO intensive_bookings(id, city, name, created_at) VALUES(?,?,?,?)')
+        .run(id, city, name, createdAt);
+      return json(res, 201, { id, city, name, createdAt });
+    }
+
+    if (req.method === 'GET' && path === '/api/intensive-bookings') {
+      if (!needsRole(req, res, ['curator'])) return;
+      return json(res, 200, db.prepare(`SELECT id, city, name, created_at AS createdAt
+        FROM intensive_bookings ORDER BY created_at DESC`).all());
     }
 
     // Презентация и инструкция «Радар»: только файлы из папки guide (страница и картинки), без выхода за её пределы.
