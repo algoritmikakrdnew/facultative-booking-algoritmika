@@ -1,0 +1,6 @@
+service/.env
+service/lesson.db*
+service/secret.key
+service/*.csv
+service/*.zip
+

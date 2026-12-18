@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Создаём игру и сайт с ChatGPT — Алгоритмика</title>
+<meta name="claude:search" content="Пошаговая презентация для детей 7–17 лет в стиле Apple: крупные заголовки на чёрном фоне. На одном экране выбираешь жанр, стиль, название и героя, а готовый запрос для ChatGPT обновляется сразу. Затем улучшение игры и запрос для сайта. Каждый шаг открывается галочкой.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<nav class="gnav"><div class="wrap">
+  <div class="brand">Алгоритмика</div>
+  <div class="dots" id="dots"></div>
+  <div class="who" id="who"><span style="opacity:.6">ChatGPT</span></div>
+</div></nav>
+
+<main class="wrap" id="main"></main>
+<footer>Алгоритмика · <a href="teacher.html">Для педагога</a></footer>
+<div class="toast" id="toast">Скопировано</div>
+
+<script>
+/* ====== ДАННЫЕ: правьте здесь ====== */
+var GAMES = [
+  {e:"🐍", title:"Змейка", desc:"растёт и ест", img:"img/snake.jpg",
+   genre:"змейка", tag:"Расти. Не ошибись.", gal:["🐍","🍎","🏆"], control:"стрелками на клавиатуре", goal:"съесть как можно больше еды, чтобы персонаж стал длиннее", lose:"персонаж врезается в стену или в самого себя"},
+  {e:"🦘", title:"Платформер", desc:"прыгай и собирай", img:"img/platformer.jpg",
+   genre:"платформер с прыжками", tag:"Прыгай выше. Беги дальше.", gal:["🦘","🪙","🚩"], control:"стрелками влево и вправо и пробелом для прыжка", goal:"собрать все монеты и дойти до флага", lose:"персонаж падает вниз с платформ"},
+  {e:"🚀", title:"Космо-шутер", desc:"стреляй по врагам", img:"img/space.jpg",
+   genre:"космический шутер", tag:"Защити галактику.", gal:["🚀","👾","💥"], control:"стрелками влево и вправо и пробелом для выстрела", goal:"сбить как можно больше врагов", lose:"враг касается персонажа"},
+  {e:"🏃", title:"Раннер", desc:"беги и прыгай", img:"img/runner.jpg",
+   genre:"бесконечный раннер", tag:"Беги. Прыгай. Не останавливайся.", gal:["🏃","🌵","🏁"], control:"пробелом для прыжка", goal:"пробежать как можно дальше", lose:"персонаж врезается в препятствие"}
+];
+var STYLES = [
+  {e:"🟦", title:"Пиксели", desc:"как в старых играх", text:"пиксель-арт в ретро-стиле, яркие квадратные пиксели, как на старых приставках", ref:"Balatro: минимализм и узнаваемость", pal:{bg:"#10194a",fg:"#ffffff",acc:"#ffd23f",btn:"#ff4d4d",card:"#1b2a6b",line:"rgba(255,255,255,.22)",font:"ui-monospace,Menlo,Consolas,monospace",rad:"0px",hw:800,tt:"uppercase",scene:"linear-gradient(180deg,#3f55d6,#1b2a6b)",glow:"none",deco:["⭐","🟨","🟦"]}},
+  {e:"🎨", title:"Мультик", desc:"ярко и весело", text:"яркий весёлый мультяшный стиль, крупные добрые персонажи, насыщенные цвета", ref:"Cuphead: выразительные иллюстрации и персонажи", pal:{bg:"linear-gradient(180deg,#ffe066,#ffb347)",fg:"#3b1d5a",acc:"#ff3d8b",btn:"#7b4dff",card:"#fff6d6",line:"rgba(59,29,90,.2)",font:"'Trebuchet MS','Comic Sans MS',sans-serif",rad:"24px",hw:900,tt:"none",scene:"linear-gradient(180deg,#8fd3ff,#d7f3ff)",glow:"none",deco:["☁️","⭐","🎈"]}},
+  {e:"🌌", title:"Неон", desc:"тёмный и светящийся", text:"тёмный космический фон и светящиеся неоновые цвета с красивым свечением", ref:"Hollow Knight: атмосфера и погружение", pal:{bg:"radial-gradient(900px 420px at 50% -10%,#3b1a7a,#0a0a2a 62%)",fg:"#e9f7ff",acc:"#00f5d4",btn:"#bf5af2",card:"rgba(255,255,255,.07)",line:"rgba(0,245,212,.35)",font:"-apple-system,'Segoe UI',sans-serif",rad:"16px",hw:800,tt:"none",scene:"linear-gradient(180deg,#05051a,#1b0a4a)",glow:"0 0 26px #00f5d4",deco:["✨","⭐","💫"]}},
+  {e:"🌿", title:"Сказка", desc:"мягкие цвета", text:"добрый сказочный стиль с мягкими пастельными цветами, как нарисовано акварелью", ref:"Firewatch: работа с цветом и композицией", pal:{bg:"linear-gradient(180deg,#f6efdc,#dcefe0)",fg:"#3d4a3a",acc:"#c46a98",btn:"#5ea67a",card:"rgba(255,255,255,.7)",line:"rgba(61,74,58,.2)",font:"Georgia,'Times New Roman',serif",rad:"28px",hw:700,tt:"none",scene:"linear-gradient(180deg,#bfe3f2,#e8f5d8)",glow:"none",deco:["🍃","🌸","✨"]}}
+];
+var KEEP = " Остальное в игре не меняй.";
+var IDEAS = [
+ {e:"🔊", t:"Звуки", p:"Добавь в игру звуки: короткий звук, когда я получаю очко или бонус, и другой звук при проигрыше. Создай звуки средствами браузера, ничего не скачивай."+KEEP},
+ {e:"⚡", t:"Ускорение", p:"Сделай так, чтобы игра понемногу становилась быстрее: каждые 10 очков скорость растёт."+KEEP},
+ {e:"❤️", t:"Три жизни", p:"Добавь три жизни и покажи их сердечками сверху экрана. За ошибку теряется одна жизнь, а игра заканчивается, когда жизни кончились."+KEEP},
+ {e:"🌟", t:"Суперсила", p:"Добавь редкий бонус-суперсилу: если герой его берёт, то на 5 секунд становится сильнее (быстрее или неуязвимым) и светится."+KEEP},
+ {e:"🏆", t:"Рекорд", p:"Запоминай лучший результат в браузере и показывай «Рекорд» на экране рядом со счётом."+KEEP},
+ {e:"🎵", t:"Музыка", p:"Добавь весёлую фоновую музыку, созданную средствами браузера, и кнопку, которая её включает и выключает. Пока я не нажму кнопку, музыка не играет."+KEEP}
+];
+var FIX_PROMPT = "В игре что-то работает неправильно. Проверь код, найди ошибку и исправь её. Объясни простыми словами, что было не так.";
+
+var STAGES = [
+ {short:"Старт", eyebrow:"Знакомство", hl:'Создай свою <span class="grad">игру.</span>', lead:"Ты — режиссёр. ChatGPT — программист.",
+  need:function(){return true},
+  html:function(){return ''+
+   '<div class="trio">'+
+   '<div class="big"><div class="em">💡</div><b>Придумай</b><p>игру и героя</p></div>'+
+   '<div class="big"><div class="em">🤖</div><b>ChatGPT пишет</b><p>код за тебя</p></div>'+
+   '<div class="big"><div class="em">🎮</div><b>Играй</b><p>и улучшай</p></div></div>'+
+   '<div class="access"><div class="acc-l"><div class="em">🔗</div><h3>Перейди по ссылке — здесь мы будем создавать игру и сайт</h3>'+
+   '<a class="btn" href="https://chatgpt.com" target="_blank" rel="noopener">Открыть ChatGPT ↗</a>'+
+   '<p class="hint" style="margin:12px 0 0">Логин и пароль выдаст педагог</p></div></div>'+
+   '<div class="pills">'+
+   '<span class="pill no">🙈 Не пиши о себе</span><span class="pill no">⛔ Ничего не скачиваем</span>'+
+   '<span class="pill no">🔑 Пароль не меняем</span><span class="pill yes">✅ Проверяй результат</span><span class="pill yes">🙋 Не уверен — зови педагога</span></div>'}},
+
+ {short:"Игра", gateText:"Я вставил(а) запрос в ChatGPT и запустил(а) игру", eyebrow:"Шаг 2", hl:'Собери свою <span class="grad">игру.</span>', lead:"Выбирай и пробуй. Запрос справа обновляется сам.",
+  need:function(){return builderComplete()},
+  html:function(){return ''+
+   '<div class="builder"><div>'+
+   '<div class="grp"><h3><span class="num">1</span>Жанр</h3><div class="tiles" id="gameGrid"></div></div>'+
+   '<div class="grp"><h3><span class="num">2</span>Стиль</h3><div class="tiles" id="styleGrid"></div></div>'+
+   '<div class="grp field"><h3><span class="num">3</span>Название</h3><input id="fName" type="text" maxlength="40" placeholder="Например: Звёздный Кот" value="'+esc(S.name)+'"></div>'+
+   '<div class="grp field"><h3><span class="num">4</span>Герой</h3><textarea id="fHero" maxlength="160" placeholder="Кто он и как выглядит? Например: храбрый рыжий кот в скафандре">'+esc(S.hero)+'</textarea>'+
+   '<div class="mini-warn">🙈 Без настоящих имён, школы и адреса</div></div>'+
+   '</div>'+
+   '<aside class="promptcard"><div class="pc-head">Твой запрос <span class="state" id="pcState"></span></div>'+
+   '<pre id="pGame" class="dim"></pre>'+
+   '<button class="btn" id="copyGame" data-copy="pGame" disabled>Скопировать</button>'+
+   '<div class="hint" id="pcMissing" style="margin-top:10px"></div>'+
+   '<div class="steps3"><span><b>📋</b>Вставь в ChatGPT</span><span><b>⏳</b>Подожди</span><span><b>▶️</b>Открой index.html</span></div>'+
+   '</aside></div>'}},
+
+ {short:"Улучшаем", eyebrow:"Шаг 3", hl:'Сделай её <span class="grad">лучше.</span>', lead:"Одно изменение — один запрос к ChatGPT.",
+  need:function(){return true},
+  html:function(){return ''+
+   '<div class="ideas">'+IDEAS.map(function(i,n){return '<div class="idea"><span class="em">'+i.e+'</span><b>'+i.t+'</b><button class="btn alt" data-text="'+n+'">Скопировать запрос</button></div>'}).join('')+'</div>'+
+   '<h3 style="text-align:center;margin-bottom:16px">Что-то сломалось?</h3>'+
+   '<div class="flow">'+
+   '<div class="big"><div class="em">💬</div><b>Скажи, что не так</b><p>например: «герой не прыгает»</p></div><div class="arrow">→</div>'+
+   '<div class="big"><div class="em">🔍</div><b>Попроси ChatGPT найти ошибку</b><p><button class="btn alt" data-text="fix" style="margin-top:8px">Скопировать запрос</button></p></div><div class="arrow">→</div>'+
+   '<div class="big"><div class="em">🙋</div><b>Не вышло дважды? Зови педагога</b></div></div>'}},
+
+ {short:"Сайт", eyebrow:"Шаг 4", hl:'Теперь — <span class="grad">сайт.</span>', lead:"Расскажи миру о своей игре.",
+  need:function(){return true},
+  html:function(){return ''+
+   '<div class="stack">'+
+   '<div><div class="pc-head" style="margin-bottom:12px">Примерно так может выглядеть твой сайт</div><div id="sitePreview"></div>'+
+   '<div class="want"><b>Хочешь такой же дизайн? Копируй запрос</b> и вставляй в ChatGPT.<br><span class="hint">ChatGPT сделает по-своему, а потом ты сможешь попросить изменить.</span></div></div>'+
+   '<aside class="promptcard"><div class="pc-head">Запрос для сайта <span class="state ok">готов</span></div>'+
+   '<div class="hint" style="margin:-4px 0 12px">Копируй целиком, менять ничего не нужно.</div>'+
+   '<pre id="pSite"></pre><button class="btn" data-copy="pSite">Скопировать</button>'+
+   '<div class="steps3"><span><b>📋</b>Вставь в ChatGPT</span><span><b>📄</b>Открой site.html</span><span><b>▶️</b>Нажми «Играть»</span></div></aside>'+
+   '</div>'}},
+
+ {short:"Итоги", gateText:"Всё готово, смотрим дальше", eyebrow:"Финал", hl:'Покажи <span class="grad">всем.</span>', lead:"Игра и сайт — твои. Расскажи, как ты это сделал.",
+  need:function(){return true},
+  html:function(){return ''+
+   '<div class="narrow"><ul class="check">'+
+   '<li><input type="checkbox">Игра запускается</li>'+
+   '<li><input type="checkbox">В ней есть моя идея</li>'+
+   '<li><input type="checkbox">Сайт рассказывает про игру</li></ul></div>'+
+   '<div class="trio"><div class="big"><div class="em">🗣️</div><b>Что я попросил?</b></div>'+
+   '<div class="big"><div class="em">🤔</div><b>Что не вышло сразу?</b></div>'+
+   '<div class="big"><div class="em">🛠️</div><b>Как я это исправил?</b></div></div>'}},
+
+ {short:"Оценка", needHint:"Сначала подвинь ползунок", gateText:"Оценка отправлена, идём дальше", eyebrow:"Последний вопрос", hl:'Как тебе <span class="grad">урок?</span>', lead:"Подвинь ползунок слева направо.",
+  need:function(){return !!S.rated},
+  html:function(){return ''+
+   '<div class="rate"><div class="face" id="rFace">🤔</div><div class="num empty" id="rNum">Подвигай ползунок</div>'+
+   '<input type="range" id="rRange" class="untouched" min="1" max="10" step="1" value="5" aria-label="Оценка урока от 1 до 10">'+
+   '<div class="ends"><span>😕 не понравилось</span><span>🤩 супер!</span></div>'+
+   '<div class="savedot" id="saveState"></div></div>'}},
+
+ {short:"Интенсив", eyebrow:"Что дальше", hl:'Продолжим на <span class="grad">интенсиве.</span>', lead:"Интенсив по ИИ · 4–8 января", nogate:true,
+  need:function(){return true},
+  html:function(){return ''+
+   '<div class="two">'+
+   '<div class="age"><div class="age-h"><span>8–11</span> лет</div><ul class="perks">'+
+   '<li><i>🧠</i>обучит свою первую нейросеть</li>'+
+   '<li><i>🖍️</i>нарисует комикс про своего героя</li>'+
+   '<li><i>🎬</i>снимет мультфильм с ИИ</li>'+
+   '<li><i>🎮</i>сделает игру</li>'+
+   '<li><i>🌐</i>соберёт сайт-портфолио и покажет проекты на демо-дне</li></ul></div>'+
+   '<div class="age alt2"><div class="age-h"><span>12–17</span> лет</div><ul class="perks">'+
+   '<li><i>🤖</i>разберётся, как устроены нейросети и промпты, и соберёт своего чат-бота</li>'+
+   '<li><i>🎞️</i>сделает трейлер, клип или рекламу с ИИ</li>'+
+   '<li><i>🚀</i>запустит свой лендинг за один день</li>'+
+   '<li><i>🧩</i>встроит ИИ в приложение или игру</li>'+
+   '<li><i>💼</i>узнает о профессиях будущего и представит проект на питче</li></ul></div></div>'+
+   '<div class="signup"><div class="sg-glow"></div><div class="sg-in">'+
+   '<div class="sg-chip">📅 4–8 января · интенсив по ИИ</div>'+
+   '<div class="sg-em">🎟️</div>'+
+   '<h3>Хочешь на интенсив?</h3>'+
+   '<p class="sg-sub">Выбери ответ. Это ни к чему тебя не обязывает.</p>'+
+   '<div class="choice"><button class="yes'+(S.intensive==="yes"?" sel":"")+'" data-i="yes">👍 Да, хочу на интенсив</button>'+
+   '<button class="no'+(S.intensive==="no"?" sel":"")+'" data-i="no">Нет, не хочу</button></div>'+
+   '<div class="sg-thanks" id="sgThanks">'+(S.intensive?thanksText(S.intensive):"")+'</div>'+
+   '<div class="savedot" id="saveState"></div></div></div>'}}
+];
+
+/* ====== Логика ====== */
+var S = {game:null, style:null, name:"", hero:"", rating:null, rated:false, intensive:null};
+var done = [], cur = 0, seen = false, observer = null;
+var $ = function(id){return document.getElementById(id)};
+function esc(s){return String(s).replace(/[&<>"']/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]})}
+function unlocked(i){return i===0 || done[i-1]}
+function builderMissing(){
+  var m=[];
+  if(!S.game) m.push("жанр");
+  if(!S.style) m.push("стиль");
+  if(S.name.trim().length<2) m.push("название");
+  if(S.hero.trim().length<5) m.push("героя");
+  return m;
+}
+function builderComplete(){return builderMissing().length===0}
+
+function gamePrompt(){
+  var g=S.game||{genre:"…",control:"…",goal:"…",lose:"…"}, s=S.style||{text:"…"};
+  var name=S.name.trim()||"…", hero=S.hero.trim()||"…";
+  return "Создай игру «"+name+"» в жанре «"+g.genre+"». Игра должна работать в браузере и лежать в одном файле index.html, чтобы её можно было запустить двойным кликом.\n"+
+    "Главный герой: "+hero+".\n"+
+    "Стиль оформления: "+s.text+".\n"+
+    "Управление: "+g.control+".\n"+
+    "Цель игры: "+g.goal+".\n"+
+    "Игра заканчивается, когда "+g.lose+".\n"+
+    "Покажи счёт на экране, а после проигрыша — экран «Игра окончена» и кнопку «Сыграть снова». Все надписи в игре на русском языке.";
+}
+function sitePrompt(){
+  var g=S.game, st=S.style, n=S.name.trim();
+  return "Ты — опытный Game UI/UX-дизайнер, креативный директор и frontend-разработчик. Сделай профессиональный одностраничный сайт-лендинг для моей игры «"+n+"» в отдельном файле site.html рядом с index.html.\n"+
+    "Сначала изучи игру: открой index.html, пойми жанр («"+g.genre+"»), механику и внешний вид. Не придумывай того, чего в игре нет, и не меняй саму игру.\n"+
+    "Герой: "+S.hero.trim()+". Стиль: "+st.text+". Ориентир по настроению — "+st.ref+". Не копируй чужие сайты, придумай свой.\n"+
+    "Структура страницы:\n"+
+    "1. Первый экран: название, цепляющий слоган, большая картинка игры, кнопки «Играть» и «Узнать больше».\n"+
+    "2. Об игре: цель и что делает игрок (управление: "+g.control+").\n"+
+    "3. Особенности: 3 карточки с иконками и короткими подписями.\n"+
+    "4. Герой и мир: герой крупно и короткое описание.\n"+
+    "5. Галерея: крупные кадры игры, которые увеличиваются по клику. Если скриншотов нет, нарисуй сцены игры средствами CSS и SVG.\n"+
+    "6. Финал: короткий призыв и ещё одна кнопка «Играть».\n"+
+    "Оформление: крупная типографика, продуманная палитра, плавное появление блоков при прокрутке, анимации при наведении, лёгкий параллакс. Никаких шаблонных блоков конструктора, Lorem Ipsum и стоковых фото.\n"+
+    "Кнопки «Играть» должны открывать index.html, все кнопки должны работать. Сайт должен хорошо выглядеть на телефоне и компьютере и быстро загружаться. Все тексты на русском языке, личных данных не добавляй.";
+}
+
+function renderNav(){
+  var el=$("dots"); el.innerHTML="";
+  STAGES.forEach(function(st,i){
+    var ok=unlocked(i), b=document.createElement("button");
+    b.className="dot"+(done[i]?" done":"")+(i===cur?" now":"")+(ok?"":" locked");
+    b.innerHTML='<i>'+(done[i]?"✓":(ok?(i+1):"🔒"))+'</i><span>'+esc(st.short)+'</span>';
+    b.onclick=function(){if(ok)goTo(i)};
+    el.appendChild(b);
+  });
+}
+function goTo(i){cur=i;seen=false;render();window.scrollTo({top:0,behavior:"smooth"})}
+
+function render(){
+  renderNav();
+  var st=STAGES[cur];
+  $("main").innerHTML='<section class="slide"><div class="eyebrow">'+esc(st.eyebrow)+'</div><h2 class="hl">'+st.hl+'</h2><p class="lead">'+esc(st.lead)+'</p>'+
+    st.html()+'<div id="sentinel" style="height:2px"></div>'+
+    (st.nogate?'':'<div class="gate off" id="gate"><label><input type="checkbox" id="okBox" disabled><span id="okTxt">'+(st.gateText||'Готово, идём дальше')+'</span></label>'+
+    '<span class="hint" id="gateHint"></span></div>')+'</section>';
+  fill(); bindStage(); watchEnd(); updateGate();
+}
+var FACES=['😖','😕','😕','😐','🙂','🙂','😊','😄','🤩','🤩'];
+function bindStage(){
+  var r=$('rRange');
+  if(r){
+    var show=function(){var v=+r.value;$('rFace').textContent=FACES[v-1];$('rNum').textContent=v;$('rNum').className='num';r.classList.remove('untouched')};
+    if(S.rated){r.value=S.rating;show()}
+    var set=function(){S.rating=+r.value;S.rated=true;show();save({rating:S.rating});updateGate()};
+    r.addEventListener('input',set); r.addEventListener('change',set);
+  }
+  [].forEach.call(document.querySelectorAll('.choice button'),function(b){b.onclick=function(){
+    S.intensive=b.getAttribute('data-i'); save({intensive:S.intensive});
+    [].forEach.call(document.querySelectorAll('.choice button'),function(x){x.classList.toggle('sel',x===b)});
+    $('sgThanks').textContent=thanksText(S.intensive);
+  }});
+}
+
+function pick(grid,list,key,cls){
+  list.forEach(function(it,i){
+    var b=document.createElement("button");
+    b.className="tile "+cls+(i+1)+(S[key]===it?" sel":"");
+    b.innerHTML='<div class="pic"><span>'+it.e+'</span>'+(it.img?'<img src="'+it.img+'" alt="" onerror="this.remove()">':'')+'</div><div class="t">'+it.title+'<small>'+it.desc+'</small></div>';
+    b.onclick=function(){S[key]=it;[].forEach.call(grid.children,function(c){c.classList.remove("sel")});b.classList.add("sel");updateBuilder();updateGate();};
+    grid.appendChild(b);
+  });
+}
+function fill(){
+  if(cur===1){
+    pick($("gameGrid"),GAMES,"game","g");
+    pick($("styleGrid"),STYLES,"style","s");
+    $("fName").oninput=function(){S.name=this.value;updateBuilder();updateGate()};
+    $("fHero").oninput=function(){S.hero=this.value;updateBuilder();updateGate()};
+    updateBuilder();
+  }
+  if(cur===3) $("pSite").textContent=sitePrompt();
+  document.querySelectorAll("[data-copy],[data-text]").forEach(function(b){b.onclick=function(){copyFrom(b)}});
+  if(cur===3) renderPreview();
+}
+var SCENES = {
+  "змейка":[["🍎",70,30,34],["🟩",16,62,26],["🟩",26,62,26],["🟩",36,62,26],["🟩",46,62,26],["🐍",58,62,36],["🍏",30,25,26]],
+  "платформер с прыжками":[["🦘",30,52,40],["🪙",52,38,28],["🪙",64,28,28],["🚩",86,56,34],["☁️",18,18,28],["☁️",76,16,24]],
+  "космический шутер":[["🚀",50,78,44],["👾",25,22,34],["👾",50,16,34],["👾",75,22,34],["✨",12,50,18],["✨",88,60,18],["💥",50,50,26]],
+  "бесконечный раннер":[["🏃",22,62,42],["🌵",60,66,32],["🌵",84,66,32],["☁️",30,18,28],["☁️",72,24,24],["💨",10,64,22]]
+};
+function sceneHTML(g,gnd){
+  return (SCENES[g.genre]||[]).map(function(o,i){return '<span class="sp-obj" style="left:'+o[1]+'%;top:'+o[2]+'%;font-size:'+o[3]+'px;--d:'+(i*.35)+'s">'+o[0]+'</span>'}).join('')+
+    (g.genre==="платформер с прыжками"||g.genre==="бесконечный раннер"?'<span class="sp-ground"></span>':'')+
+    (g.genre==="платформер с прыжками"?'<span class="sp-plat" style="left:18%;top:70%;width:34%"></span><span class="sp-plat" style="left:56%;top:52%;width:26%"></span>':'');
+}
+function renderPreview(){
+  var p=S.style.pal, g=S.game, name=esc(S.name.trim());
+  var hero=S.hero.trim(); if(hero.length>110) hero=hero.slice(0,110)+"…";
+  var vars='--bg:'+p.bg+';--fg:'+p.fg+';--acc:'+p.acc+';--btn:'+p.btn+';--card:'+p.card+';--line:'+p.line+';--font:'+p.font+';--rad:'+p.rad+';--hw:'+p.hw+';--tt:'+p.tt+';--scene:'+p.scene+';--glow:'+p.glow;
+  var deco=[0,1,2,3,4,5].map(function(i){return '<span class="sp-deco" style="left:'+[3,93,5,92,2,94][i]+'%;top:'+[8,12,38,44,70,74][i]+'%;--d:'+(i*.5)+'s">'+p.deco[i%3]+'</span>'}).join('');
+  $("sitePreview").innerHTML='<div class="browser"><div class="bar2"><i></i><i></i><i></i><span>site.html</span></div>'+
+   '<div class="sp" style="'+vars+'">'+
+   '<div class="sp-nav"><b>'+name+'</b><span>Об игре</span><span>Герой</span><span>Галерея</span><u>Играть</u></div>'+
+   '<div class="sp-hero">'+deco+
+     '<div class="sp-kicker">Браузерная игра · '+esc(g.genre)+'</div>'+
+     '<div class="sp-title">'+name+'</div>'+
+     '<div class="sp-tag">'+esc(g.tag)+'</div>'+
+     '<div class="sp-btns"><span class="sp-b1">▶ Играть</span><span class="sp-b2">Узнать больше</span></div>'+
+     '<div class="sp-screen"><div class="sp-hud"><b>СЧЁТ 120</b><b>❤️❤️❤️</b></div>'+sceneHTML(g)+'</div>'+
+   '</div>'+
+   '<div class="sp-sec"><h4>Об игре</h4><p>Это игра в жанре «'+esc(g.genre)+'». Твоя цель: '+esc(g.goal)+'.</p>'+
+     '<div class="sp-cards">'+
+     '<div class="sp-card"><i>🎮</i><b>Управление</b><small>'+esc(g.control)+'</small></div>'+
+     '<div class="sp-card"><i>🎯</i><b>Цель</b><small>'+esc(g.goal)+'</small></div>'+
+     '<div class="sp-card"><i>⚠️</i><b>Осторожно</b><small>игра заканчивается, когда '+esc(g.lose)+'</small></div></div></div>'+
+   '<div class="sp-sec"><h4>Герой</h4><div class="sp-char"><div class="sp-face">'+g.e+'</div><p>'+esc(hero)+'</p></div></div>'+
+   '<div class="sp-sec"><h4>Галерея</h4><div class="sp-gal">'+g.gal.map(function(e,i){return '<div class="sp-th t'+i+'"><span>'+e+'</span></div>'}).join('')+'</div></div>'+
+   '<div class="sp-cta"><h4>Готов играть?</h4><span class="sp-b1">▶ Играть</span></div>'+
+   '<div class="sp-foot">© '+name+'</div>'+
+   '</div></div>';
+}
+function updateBuilder(){
+  var miss=builderMissing(), ok=miss.length===0;
+  if(ok) saveBuilder();
+  $("pGame").textContent=gamePrompt();
+  $("pGame").classList.toggle("dim",!ok);
+  $("copyGame").disabled=!ok;
+  $("pcState").textContent=ok?"готов":"собираем…";
+  $("pcState").classList.toggle("ok",ok);
+  $("pcMissing").textContent=ok?"Менять ничего не нужно. Нажми «Скопировать».":"Осталось выбрать: "+miss.join(", ");
+}
+function copyFrom(b){
+  var dt=b.getAttribute("data-text"), el, text;
+  if(dt!==null){text=(dt==="fix")?FIX_PROMPT:IDEAS[+dt].p; el=document.createElement("pre"); el.style.cssText="position:fixed;left:-9999px;top:0"; el.textContent=text; document.body.appendChild(el); setTimeout(function(){el.remove()},1500);}
+  else {el=$(b.getAttribute("data-copy")); text=el.textContent;}
+  var toast=function(){var t=$("toast");t.classList.add("show");setTimeout(function(){t.classList.remove("show")},1500)};
+  var fallback=function(){var r=document.createRange();r.selectNodeContents(el);var s=getSelection();s.removeAllRanges();s.addRange(r);try{document.execCommand("copy");toast()}catch(e){}};
+  if(navigator.clipboard&&navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(toast,fallback); else fallback();
+}
+
+function watchEnd(){
+  if(observer){observer.disconnect();observer=null}
+  if("IntersectionObserver" in window){
+    observer=new IntersectionObserver(function(es){es.forEach(function(e){if(e.isIntersecting){seen=true;updateGate()}})},{threshold:0});
+    observer.observe($("sentinel"));
+  } else seen=true;
+}
+function updateGate(){
+  var gate=$("gate"), box=$("okBox"), hint=$("gateHint");
+  if(!gate) return;
+  var need=STAGES[cur].need(), isDone=!!done[cur], can=isDone||(seen&&need);
+  box.disabled=!can; box.checked=isDone; gate.classList.toggle("off",!can);
+  hint.textContent=isDone?"":(!need?(STAGES[cur].needHint||"Сначала собери игру выше"):(!seen?"⬇ Прокрути вниз":""));
+  box.onchange=function(){
+    if(!this.checked||done[cur]) return;
+    done[cur]=true; renderNav();
+    if(cur<STAGES.length-1) setTimeout(function(){goTo(cur+1)},450);
+  };
+}
+/* ====== Вход и сохранение ====== */
+var API = "/ai-class/api";              // API на том же домене, проксируется сервером сайта
+var DEMO = /[?&]demo=1/.test(location.search);   // режим показа без сервера: ничего не сохраняется
+var token = null, userName = "";
+function store(k,v){try{if(v===undefined)return sessionStorage.getItem(k);if(v===null)sessionStorage.removeItem(k);else sessionStorage.setItem(k,v)}catch(e){}return null}
+function call(path,body){
+  if(DEMO) return Promise.resolve({ok:true,name:"Демо",token:"demo"});
+  var o={method:body?"POST":"GET",headers:{"Content-Type":"application/json"}};
+  if(token) o.headers.Authorization="Bearer "+token;
+  if(body) o.body=JSON.stringify(body);
+  return fetch(API+path,o).then(function(r){return r.json().then(function(j){if(!r.ok){var e=new Error(j.error||"Ошибка");e.status=r.status;throw e}return j})});
+}
+var pending={}, saveTimer=null;
+function save(part){
+  for(var k in part) pending[k]=part[k];
+  clearTimeout(saveTimer); saveTimer=setTimeout(flush,500);
+}
+function flush(){
+  var data=pending; pending={};
+  if(!Object.keys(data).length) return Promise.resolve();
+  return call("/save",data).then(function(){setSaved("✓ Сохранено",false)},function(e){
+    if(e.status===401){showLogin("Нужно войти заново");return}
+    for(var k in data) if(!(k in pending)) pending[k]=data[k];
+    setSaved("Не получилось сохранить, пробую ещё раз…",true); clearTimeout(saveTimer); saveTimer=setTimeout(flush,3000);
+  });
+}
+function setSaved(t,err){var el=$("saveState");if(el){el.textContent=t;el.className="savedot"+(err?" err":"")}}
+function saveBuilder(){if(builderComplete()) save({game:S.game.title,style:S.style.title,gameName:S.name.trim()})}
+function thanksText(v){return v==="yes"?"Супер! Мы запомнили. Подробности расскажет педагог 🎉":"Хорошо, спасибо за честный ответ 🙂"}
+
+function showLogin(msg){
+  token=null; store("tok",null); flushQuiet();
+  var w=document.createElement("div"); w.className="loginwrap"; w.id="login";
+  w.innerHTML='<form class="loginbox" id="lf"><div class="em">👋</div><h1>Привет!</h1><p>Войди под своим логином и паролем из Алгоритмики.</p>'+
+    '<input id="lLogin" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Логин">'+
+    '<input id="lPass" type="password" autocomplete="current-password" placeholder="Пароль">'+
+    '<button class="btn" type="submit" id="lBtn">Войти</button><div class="loginerr" id="lErr">'+esc(msg||"")+'</div>'+
+    '<div class="hint">Не получается войти? Позови педагога.</div></form>';
+  var old=$("login"); if(old) old.remove();
+  document.body.appendChild(w);
+  $("lLogin").focus();
+  $("lf").onsubmit=function(ev){
+    ev.preventDefault(); $("lBtn").disabled=true; $("lErr").textContent="";
+    call("/login",{login:$("lLogin").value,password:$("lPass").value}).then(function(r){
+      token=r.token; userName=r.name; store("tok",token); store("nm",userName); w.remove(); start();
+    },function(e){ $("lBtn").disabled=false; $("lErr").textContent=(e.status?e.message:"Нет связи с сервером. Позови педагога."); });
+  };
+}
+function flushQuiet(){pending={}}
+function start(){
+  $("who").innerHTML='<span>👤 '+esc(userName)+'</span><button id="out">Выйти</button>';
+  $("out").onclick=function(){store("tok",null);store("nm",null);location.reload()};
+  render();
+}
+function boot(){
+  if(DEMO){userName="Демо"; var b=document.createElement("div"); b.className="demo-badge"; b.textContent="ДЕМО · ничего не сохраняется"; document.body.appendChild(b); start(); return}
+  token=store("tok"); userName=store("nm")||"";
+  if(!token){showLogin();return}
+  call("/me").then(function(r){userName=r.name;start()},function(e){showLogin(e.status?"Нужно войти заново":"Нет связи с сервером")});
+}
+
+boot();
+</script>
+</body>
+</html>
+
