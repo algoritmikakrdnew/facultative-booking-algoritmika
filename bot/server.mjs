@@ -1064,6 +1064,11 @@ const server = createServer(async (req, res) => {
       return res.end(readFileSync(join(here, '..', 'ai-class', 'site', file)));
     }
 
+    if (req.method === 'GET' && (path === '/ai-class/curator' || path === '/ai-class/curator.html')) {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache', 'x-robots-tag': 'noindex, nofollow' });
+      return res.end(readFileSync(join(here, '..', 'ai-class', 'site', 'curator.html')));
+    }
+
     if (path.startsWith('/ai-class/api/')) {
       const upstreamPath = path.slice('/ai-class'.length);
       const upstreamUrl = `http://127.0.0.1:8081${upstreamPath}${new URL(req.url, 'http://localhost').search}`;

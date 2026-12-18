@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>Посещения занятия — кабинет куратора</title>
+  <style>
+    :root{font-family:Inter,Arial,sans-serif;color:#20233a;background:#f6f5fb;font-synthesis:none}
+    *{box-sizing:border-box}body{margin:0;padding:32px 20px 56px}.wrap{max-width:1180px;margin:auto}
+    h1{font-size:clamp(26px,4vw,38px);margin:0 0 8px}p{color:#6d7189;margin:0 0 24px}
+    .card{background:#fff;border:1px solid #e9e6f2;border-radius:20px;padding:24px;box-shadow:0 12px 32px #2420500c}
+    .login{max-width:460px;margin:48px auto}.row{display:flex;gap:12px;align-items:end;flex-wrap:wrap}
+    label{display:block;font-weight:650;font-size:14px;margin-bottom:8px}input,button{font:inherit;border-radius:11px}
+    input{height:46px;padding:0 13px;border:1px solid #dcd9e9;background:#fff;color:inherit}
+    input[type=password]{width:100%}input[type=date]{min-width:170px}
+    button{height:44px;padding:0 18px;border:0;background:#6044f5;color:#fff;font-weight:700;cursor:pointer}
+    button.secondary{color:#554c71;background:#f1eff8}button:disabled{opacity:.6;cursor:wait}
+    .toolbar{display:flex;justify-content:space-between;gap:16px;align-items:end;flex-wrap:wrap;margin-bottom:18px}
+    .stats{display:flex;gap:12px;flex-wrap:wrap;margin:0 0 18px}.stat{background:#f6f4ff;border-radius:13px;padding:12px 16px;color:#6d6880}
+    .stat b{display:block;color:#282342;font-size:21px;margin-top:3px}
+    .table-wrap{overflow:auto;border:1px solid #eeecf4;border-radius:14px}table{border-collapse:collapse;width:100%;min-width:850px}
+    th,td{text-align:left;padding:13px 14px;border-bottom:1px solid #eeecf4;vertical-align:top;font-size:14px}
+    th{color:#6d6880;background:#faf9fd;font-weight:650;white-space:nowrap}tbody tr:last-child td{border-bottom:0}
+    .yes{color:#157a54;font-weight:700}.no{color:#767487}.msg{min-height:22px;color:#ba3151;font-size:14px;margin-top:10px}
+    .empty{text-align:center;padding:32px;color:#767487}.hidden{display:none!important}.muted{color:#88869a}
+    @media(max-width:600px){body{padding:20px 12px 36px}.card{padding:18px;border-radius:16px}.row{align-items:stretch}.row>*{flex:1}}
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <section id="loginCard" class="card login">
+      <h1>Кабинет куратора</h1>
+      <p>Посещения и ответы учеников</p>
+      <form id="loginForm">
+        <label for="password">Пароль куратора</label>
+        <input id="password" type="password" autocomplete="current-password" required>
+        <div style="height:14px"></div><button id="loginButton" type="submit">Войти</button>
+        <div id="loginMsg" class="msg" role="status"></div>
+      </form>
+    </section>
+
+    <section id="dashboard" class="hidden">
+      <div class="toolbar">
+        <div><h1>Посещения занятия</h1><p style="margin:8px 0 0">Время первого входа, ответы и интерес к интенсиву</p></div>
+        <div class="row">
+          <div><label for="date">Дата занятия</label><input id="date" type="date"></div>
+          <button id="refresh">Показать</button><button id="logout" class="secondary">Выйти</button>
+        </div>
+      </div>
+      <div class="stats">
+        <div class="stat">Учеников вошло<b id="count">—</b></div>
+        <div class="stat">Хотят на интенсив<b id="interested">—</b></div>
+      </div>
+      <div class="card" style="padding:0;overflow:hidden">
+        <div class="table-wrap" style="border:0;border-radius:0">
+          <table><thead><tr><th>Ученик</th><th>Первый вход</th><th>Название игры</th><th>Жанр и стиль</th><th>Оценка</th><th>Интенсив</th></tr></thead>
+            <tbody id="rows"><tr><td colspan="6" class="empty">Загрузка…</td></tr></tbody>
+          </table>
+        </div>
+        <div id="tableMsg" class="muted" style="padding:12px 14px;font-size:13px"></div>
+      </div>
+    </section>
+  </main>
+<script>
+  const API='/ai-class/api', loginCard=document.getElementById('loginCard'), dashboard=document.getElementById('dashboard');
+  let token=sessionStorage.getItem('aiCuratorToken')||'';
+  const esc=v=>String(v==null?'':v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  async function call(path, options={}){
+    const headers={'Content-Type':'application/json',...(options.headers||{})};
+    if(token) headers.Authorization='Bearer '+token;
+    const response=await fetch(API+path,{...options,headers});
+    const data=await response.json().catch(()=>({error:'Не удалось прочитать ответ сервера'}));
+    if(!response.ok){if(response.status===401&&path!='/admin/login')signOut();throw new Error(data.error||'Ошибка запроса')}
+    return data;
+  }
+  function showDashboard(){loginCard.classList.add('hidden');dashboard.classList.remove('hidden');loadRows()}
+  function signOut(){token='';sessionStorage.removeItem('aiCuratorToken');dashboard.classList.add('hidden');loginCard.classList.remove('hidden')}
+  document.getElementById('loginForm').addEventListener('submit',async e=>{
+    e.preventDefault();const btn=document.getElementById('loginButton'),msg=document.getElementById('loginMsg');
+    btn.disabled=true;msg.textContent='';
+    try{const r=await call('/admin/login',{method:'POST',body:JSON.stringify({password:document.getElementById('password').value})});token=r.token;sessionStorage.setItem('aiCuratorToken',token);document.getElementById('password').value='';showDashboard()}
+    catch(err){msg.textContent=err.message}
+    finally{btn.disabled=false}
+  });
+  async function loadRows(){
+    const body=document.getElementById('rows'),date=document.getElementById('date').value;
+    body.innerHTML='<tr><td colspan="6" class="empty">Загрузка…</td></tr>';
+    try{
+      const data=await call('/admin/attendance'+(date?'?date='+encodeURIComponent(date):''));
+      const records=data.records||[];document.getElementById('count').textContent=records.length;
+      document.getElementById('interested').textContent=records.filter(r=>r.intensive==='yes').length;
+      document.getElementById('tableMsg').textContent=date?'Показаны записи за выбранную дату.':'Показаны последние записи за все даты.';
+      if(!records.length){body.innerHTML='<tr><td colspan="6" class="empty">За эту дату входов пока нет</td></tr>';return}
+      body.innerHTML=records.map(r=>{
+        const stamp=r.first_login||'';
+        const display=stamp?esc(stamp.replace(' ',' · ')):'—';
+        const interest=r.intensive==='yes'?'<span class="yes">Да</span>':r.intensive==='no'?'<span class="no">Нет</span>':'<span class="muted">Не ответил</span>';
+        const genre=[r.game,r.style].filter(Boolean).map(esc).join(' · ')||'—';
+        return '<tr><td><b>'+esc(r.name||r.login)+'</b></td><td>'+display+'</td><td>'+esc(r.game_name||'—')+'</td><td>'+genre+'</td><td>'+esc(r.rating==null?'—':r.rating+'/10')+'</td><td>'+interest+'</td></tr>'
+      }).join('');
+    }catch(err){body.innerHTML='<tr><td colspan="6" class="empty">'+esc(err.message)+'</td></tr>'}
+  }
+  document.getElementById('refresh').addEventListener('click',loadRows);
+  document.getElementById('logout').addEventListener('click',signOut);
+  const dateInput=document.getElementById('date');
+  dateInput.value=new Date(Date.now()-new Date().getTimezoneOffset()*60000).toISOString().slice(0,10);
+  if(token)showDashboard();
+</script>
+</body>
+</html>
+

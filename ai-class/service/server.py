@@ -27,6 +27,7 @@ from urllib.parse import urlparse, parse_qs
 HERE = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.environ.get("DB_PATH", os.path.join(HERE, "lesson.db"))
 ADMIN_KEY = os.environ.get("ADMIN_KEY", "")
+CURATOR_PASSWORD = os.environ.get("CURATOR_PASSWORD", ADMIN_KEY)
 TOKEN_TTL = 6 * 3600          # токен живёт 6 часов
 MAX_BODY = 20_000
 FAILS = {}                    # ip -> [время неудачных входов]
@@ -71,6 +72,14 @@ def make_token(login):
     return payload + "." + sig
 
 
+def make_admin_token():
+    payload = base64.urlsafe_b64encode(json.dumps(
+        {"l": "curator", "r": "admin", "e": int(time.time()) + TOKEN_TTL}
+    ).encode()).decode()
+    sig = hmac.new(SECRET, payload.encode(), hashlib.sha256).hexdigest()
+    return payload + "." + sig
+
+
 def read_token(tok):
     try:
         payload, sig = tok.split(".")
@@ -78,9 +87,21 @@ def read_token(tok):
         if not hmac.compare_digest(sig, good):
             return None
         d = json.loads(base64.urlsafe_b64decode(payload))
-        return d["l"] if d["e"] > time.time() else None
+        return d["l"] if d.get("r") != "admin" and d["e"] > time.time() else None
     except Exception:
         return None
+
+
+def is_admin_token(tok):
+    try:
+        payload, sig = tok.split(".")
+        good = hmac.new(SECRET, payload.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(sig, good):
+            return False
+        data = json.loads(base64.urlsafe_b64decode(payload))
+        return data.get("r") == "admin" and data.get("e", 0) > time.time()
+    except Exception:
+        return False
 
 
 def today():
@@ -142,6 +163,10 @@ class H(BaseHTTPRequestHandler):
         h = self.headers.get("Authorization", "")
         return read_token(h[7:]) if h.startswith("Bearer ") else None
 
+    def is_curator(self):
+        h = self.headers.get("Authorization", "")
+        return bool(h.startswith("Bearer ") and is_admin_token(h[7:]))
+
     def ip(self):
         return self.headers.get("X-Real-IP") or self.headers.get("X-Forwarded-For", "").split(",")[0].strip() or self.client_address[0]
 
@@ -164,6 +189,16 @@ class H(BaseHTTPRequestHandler):
                       (login, today(), now(), now()))
             c.commit()
             return self.send(200, {"token": make_token(login), "name": row["name"]})
+        if path == "/api/admin/login":
+            ip, t = self.ip(), time.time()
+            FAILS[ip] = [x for x in FAILS.get(ip, []) if t - x < 600]
+            if len(FAILS[ip]) >= 20:
+                return self.send(429, {"error": "Слишком много попыток. Подожди пару минут."})
+            supplied = str(d.get("password", ""))
+            if not CURATOR_PASSWORD or not hmac.compare_digest(supplied, CURATOR_PASSWORD):
+                FAILS[ip].append(t)
+                return self.send(401, {"error": "Неверный пароль"})
+            return self.send(200, {"token": make_admin_token()})
         login = self.user()
         if not login:
             return self.send(401, {"error": "Нужно войти заново"})
@@ -192,6 +227,22 @@ class H(BaseHTTPRequestHandler):
 
     def do_GET(self):
         u = urlparse(self.path)
+        if u.path == "/api/admin/attendance":
+            if not self.is_curator():
+                return self.send(401, {"error": "Нужно войти как куратор"})
+            q = parse_qs(u.query)
+            date = q.get("date", [""])[0]
+            sql = ("SELECT s.login, s.name, r.lesson_date, r.first_login, r.game, r.style, "
+                   "r.game_name, r.rating, r.intensive FROM results r "
+                   "JOIN students s ON s.login=r.login "
+                   "WHERE substr(s.login,1,13) != '__site_check_' AND s.login != 'ai-test'")
+            args = ()
+            if date:
+                sql += " AND r.lesson_date=?"
+                args = (date,)
+            sql += " ORDER BY r.lesson_date DESC, r.first_login DESC, s.name COLLATE NOCASE LIMIT 2000"
+            rows = db().execute(sql, args).fetchall()
+            return self.send(200, {"records": [dict(r) for r in rows]})
         if u.path == "/api/me":
             login = self.user()
             if not login:
