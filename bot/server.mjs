@@ -1052,6 +1052,41 @@ const server = createServer(async (req, res) => {
       return res.end(readFileSync(join(here, '..', 'intensive-form.html')));
     }
 
+    if (req.method === 'GET' && path === '/ai-class') {
+      res.writeHead(301, { location: '/ai-class/' , 'x-robots-tag': 'noindex, nofollow' });
+      return res.end();
+    }
+
+    if (req.method === 'GET' && (path === '/ai-class/' || path === '/ai-class/index.html' || path === '/ai-class/style.css')) {
+      const file = path.endsWith('.css') ? 'style.css' : 'index.html';
+      const contentType = file.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/html; charset=utf-8';
+      res.writeHead(200, { 'content-type': contentType, 'cache-control': 'no-cache', 'x-robots-tag': 'noindex, nofollow' });
+      return res.end(readFileSync(join(here, '..', 'ai-class', 'site', file)));
+    }
+
+    if (path.startsWith('/ai-class/api/')) {
+      const upstreamPath = path.slice('/ai-class'.length);
+      const upstreamUrl = `http://127.0.0.1:8081${upstreamPath}${new URL(req.url, 'http://localhost').search}`;
+      const body = ['GET', 'HEAD'].includes(req.method) ? undefined : await readRawBody(req);
+      const upstream = await fetch(upstreamUrl, {
+        method: req.method,
+        headers: {
+          ...(req.headers['content-type'] ? { 'content-type': req.headers['content-type'] } : {}),
+          ...(req.headers.authorization ? { authorization: req.headers.authorization } : {}),
+          ...(req.headers['x-forwarded-for'] ? { 'x-real-ip': req.headers['x-forwarded-for'].split(',')[0].trim() } : {}),
+        },
+        ...(body !== undefined ? { body } : {}),
+        signal: AbortSignal.timeout(15_000),
+      });
+      const headers = { 'cache-control': 'no-store' };
+      for (const name of ['content-type', 'content-disposition']) {
+        const value = upstream.headers.get(name);
+        if (value) headers[name] = value;
+      }
+      res.writeHead(upstream.status, headers);
+      return res.end(Buffer.from(await upstream.arrayBuffer()));
+    }
+
     if (req.method === 'GET' && path === '/intensive-admin.html') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       return res.end(readFileSync(join(here, '..', 'intensive-admin.html')));

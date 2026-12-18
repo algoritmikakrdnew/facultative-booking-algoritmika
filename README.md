@@ -34,6 +34,12 @@
 
 By default Telegram uses the HTTPS webhook. If inbound webhook delivery is unavailable, set `TELEGRAM_TRANSPORT=polling` in `bot/.env` and restart the service. The server removes the webhook without discarding queued updates, then reads updates from Telegram over the server's outbound HTTPS connection. The update offset is stored in SQLite. Do not run `register-webhooks.mjs` while polling mode is enabled.
 
+## Занятие по ИИ
+
+Ученическая страница: `/ai-class/`. Проверка логина и пароля и сохранение результатов идут через отдельный локальный Python-сервис на `127.0.0.1:8081`; Node проксирует `/ai-class/api/*`.
+
+CSV из Бэкофиса содержит пароли учеников и загружается отдельно, не через GitHub. Сервис импортирует данные в SQLite с PBKDF2-хешированием паролей; исходный CSV после импорта удаляется. Служебная страница педагога из архива не публикуется, потому что содержит общие учётные данные ChatGPT прямо в HTML.
+
 ## Локальный запуск
 
 Требуется Node.js 24 или новее.

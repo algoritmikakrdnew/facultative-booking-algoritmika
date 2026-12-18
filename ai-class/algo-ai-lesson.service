@@ -1,0 +1,21 @@
+[Unit]
+Description=AI lesson attendance and progress API
+After=network.target
+
+[Service]
+Type=simple
+User=www-data
+Group=www-data
+WorkingDirectory=/opt/algoritmika-ai
+EnvironmentFile=/opt/algoritmika-ai/.env
+ExecStart=/usr/bin/python3 /opt/algoritmika-ai/server.py serve
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/opt/algoritmika-ai
+
+[Install]
+WantedBy=multi-user.target
+
