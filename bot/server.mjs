@@ -958,6 +958,55 @@ function parseTelegram(update) {
   };
 }
 
+async function telegramApi(method, payload, timeoutMs = 15_000) {
+  if (!process.env.TELEGRAM_BOT_TOKEN) throw new Error('Telegram bot token is not configured');
+  const response = await fetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/${method}`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload), signal: AbortSignal.timeout(timeoutMs),
+  });
+  let result = {};
+  try { result = await response.json(); } catch {}
+  if (!response.ok || !result.ok) throw new Error(`Telegram ${method} failed (${response.status})`);
+  return result.result;
+}
+
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+async function startTelegramPolling() {
+  if (!process.env.TELEGRAM_BOT_TOKEN) {
+    console.error('Telegram polling is enabled, but TELEGRAM_BOT_TOKEN is not configured');
+    return;
+  }
+
+  let offset = Number(db.prepare("SELECT value FROM app_meta WHERE key='telegram_update_offset'").get()?.value) || undefined;
+  try {
+    await telegramApi('deleteWebhook', { drop_pending_updates: false });
+    console.log('Telegram polling enabled; webhook removed without dropping pending updates');
+  } catch (error) {
+    console.error('Telegram webhook removal failed:', error.message);
+  }
+
+  while (true) {
+    try {
+      const updates = await telegramApi('getUpdates', {
+        ...(offset ? { offset } : {}), timeout: 25,
+        allowed_updates: ['message', 'edited_message', 'callback_query'],
+      }, 35_000);
+      for (const update of updates || []) {
+        const incoming = parseTelegram(update);
+        if (incoming?.callback) await handleStaffCallback(incoming);
+        else if (incoming) await handleIncoming(incoming);
+        offset = Number(update.update_id) + 1;
+        db.prepare(`INSERT INTO app_meta(key,value) VALUES('telegram_update_offset',?)
+          ON CONFLICT(key) DO UPDATE SET value=excluded.value`).run(String(offset));
+      }
+    } catch (error) {
+      console.error('Telegram polling failed:', error.message);
+      await delay(5_000);
+    }
+  }
+}
+
 function parseMax(update) {
   if (update.update_type === 'message_callback') {
     return { callback: true, platform: 'max', externalUserId: update.callback?.user?.user_id,
@@ -1656,7 +1705,10 @@ await initAttendance(db);
 for (const slot of db.prepare(`SELECT location_index AS loc,date,time,elective,teacher FROM schedule_slots WHERE teacher<>''`).all()) {
   rememberLessonSession(slot);
 }
-server.listen(PORT, '0.0.0.0', () => console.log(`Bot service listening on ${PORT}; booking reminders ${REMINDER_OFFSETS.join(',')} minutes before start`));
+server.listen(PORT, '0.0.0.0', () => {
+  console.log(`Bot service listening on ${PORT}; booking reminders ${REMINDER_OFFSETS.join(',')} minutes before start`);
+  if (process.env.TELEGRAM_TRANSPORT === 'polling') void startTelegramPolling();
+});
 let reminderCycleRunning = false;
 setInterval(async () => {
   if (reminderCycleRunning) return;
@@ -1675,3 +1727,4 @@ setInterval(async () => {
 scheduleDailySync();
 
 export { db, getSubscriber, siteByCode, REMINDER_OFFSETS };
+
