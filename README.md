@@ -30,6 +30,10 @@
 
 Заявки сохраняются в SQLite вместе со временем отправки (отображается по Москве). Данные доступны только куратору после входа на странице заявок.
 
+### Telegram updates
+
+By default Telegram uses the HTTPS webhook. If inbound webhook delivery is unavailable, set `TELEGRAM_TRANSPORT=polling` in `bot/.env` and restart the service. The server removes the webhook without discarding queued updates, then reads updates from Telegram over the server's outbound HTTPS connection. The update offset is stored in SQLite. Do not run `register-webhooks.mjs` while polling mode is enabled.
+
 ## Локальный запуск
 
 Требуется Node.js 24 или новее.
@@ -87,3 +91,4 @@ npx playwright install --with-deps --only-shell chromium   # облегчённ�
 Не добавляйте `bot/.env`, базу SQLite и резервные копии в GitHub. Для опубликованной версии задайте новые `CURATOR_PASSWORD` и `TEACHER_PASSWORD` как переменные окружения сервера. Старые пароли из ранней версии страницы следует считать раскрытыми и заменить.
 
 Перед сбором реальных заявок добавьте утверждённые организацией уведомление и согласие на обработку персональных данных.
+
