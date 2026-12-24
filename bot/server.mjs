@@ -1097,6 +1097,11 @@ const server = createServer(async (req, res) => {
       return res.end(Buffer.from(await upstream.arrayBuffer()));
     }
 
+    if (req.method === 'GET' && path === '/ai-intensive-junior.html') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      return res.end(readFileSync(join(here, '..', 'ai-intensive-junior.html')));
+    }
+
     if (req.method === 'GET' && path === '/ai-intensive.html') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       return res.end(readFileSync(join(here, '..', 'ai-intensive.html')));
@@ -1127,16 +1132,18 @@ const server = createServer(async (req, res) => {
       const firstName = String(body.firstName || '').trim().replace(/\s+/g, ' ');
       const lastName = String(body.lastName || '').trim().replace(/\s+/g, ' ');
       const age = Number(body.age);
+      const program = body.program || 'senior';
+      const validAge = program === 'junior' ? age >= 8 && age <= 11 : program === 'senior' && age >= 12 && age <= 17;
       const digits = String(body.phone || '').replace(/\D/g, '');
       const phone = digits.length === 11 && /^[78]/.test(digits) ? '+7' + digits.slice(1) : '';
       if (firstName.length < 2 || firstName.length > 120 || lastName.length < 2 || lastName.length > 120
-        || !Number.isInteger(age) || age < 12 || age > 17 || !phone || body.consent !== true) {
+        || !Number.isInteger(age) || !validAge || !phone || body.consent !== true) {
         return json(res, 400, { error: 'Проверьте имя, фамилию, возраст, телефон и согласие.' });
       }
       const cleanUtm = value => String(value || '').trim().replace(/[\x00-\x1f\x7f]/g, '').slice(0, 160);
       const id = randomUUID(), createdAt = new Date().toISOString();
       db.prepare('INSERT INTO intensive_bookings (id, city, name, created_at, child_age, phone, consent, utm_source, utm_medium, utm_campaign, utm_content, utm_term) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
-        .run(id, 'ИИ-интенсив', firstName + ' ' + lastName, createdAt, age, phone, 1,
+        .run(id, program === 'junior' ? 'Создаю с ИИ · 8–11' : 'ИИ-интенсив', firstName + ' ' + lastName, createdAt, age, phone, 1,
           cleanUtm(body.utmSource), cleanUtm(body.utmMedium), cleanUtm(body.utmCampaign),
           cleanUtm(body.utmContent), cleanUtm(body.utmTerm));
       return json(res, 201, { ok: true, id });
