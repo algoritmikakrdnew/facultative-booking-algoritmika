@@ -109,6 +109,11 @@ addColumn('teachers', "telegram TEXT NOT NULL DEFAULT ''");
 addColumn('teachers', "note TEXT NOT NULL DEFAULT ''");
 addColumn('schedule_slots', 'duration INTEGER NOT NULL DEFAULT 60');
 addColumn('teacher_weekly_prompts', "source TEXT NOT NULL DEFAULT 'automatic'");
+for (const definition of [
+  'child_age INTEGER', 'phone TEXT', 'consent INTEGER NOT NULL DEFAULT 0',
+  "utm_source TEXT NOT NULL DEFAULT ''", "utm_medium TEXT NOT NULL DEFAULT ''",
+  "utm_campaign TEXT NOT NULL DEFAULT ''", "utm_content TEXT NOT NULL DEFAULT ''", "utm_term TEXT NOT NULL DEFAULT ''",
+]) addColumn('intensive_bookings', definition);
 
 // Предложения педагогов: одна строка = педагог + площадка + дата + 30-минутная ячейка.
 // status: open — предложено и не распределено; confirmed — вошло в подтверждённое занятие;
@@ -1092,6 +1097,11 @@ const server = createServer(async (req, res) => {
       return res.end(Buffer.from(await upstream.arrayBuffer()));
     }
 
+    if (req.method === 'GET' && path === '/ai-intensive.html') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      return res.end(readFileSync(join(here, '..', 'ai-intensive.html')));
+    }
+
     if (req.method === 'GET' && path === '/intensive-admin.html') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       return res.end(readFileSync(join(here, '..', 'intensive-admin.html')));
@@ -1112,10 +1122,31 @@ const server = createServer(async (req, res) => {
       return json(res, 201, { id, city, name, createdAt });
     }
 
+    if (req.method === 'POST' && path === '/api/ai-intensive-leads') {
+      const body = await readBody(req);
+      const firstName = String(body.firstName || '').trim().replace(/\s+/g, ' ');
+      const lastName = String(body.lastName || '').trim().replace(/\s+/g, ' ');
+      const age = Number(body.age);
+      const digits = String(body.phone || '').replace(/\D/g, '');
+      const phone = digits.length === 11 && /^[78]/.test(digits) ? '+7' + digits.slice(1) : '';
+      if (firstName.length < 2 || firstName.length > 120 || lastName.length < 2 || lastName.length > 120
+        || !Number.isInteger(age) || age < 12 || age > 17 || !phone || body.consent !== true) {
+        return json(res, 400, { error: 'Проверьте имя, фамилию, возраст, телефон и согласие.' });
+      }
+      const cleanUtm = value => String(value || '').trim().replace(/[\x00-\x1f\x7f]/g, '').slice(0, 160);
+      const id = randomUUID(), createdAt = new Date().toISOString();
+      db.prepare('INSERT INTO intensive_bookings (id, city, name, created_at, child_age, phone, consent, utm_source, utm_medium, utm_campaign, utm_content, utm_term) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
+        .run(id, 'ИИ-интенсив', firstName + ' ' + lastName, createdAt, age, phone, 1,
+          cleanUtm(body.utmSource), cleanUtm(body.utmMedium), cleanUtm(body.utmCampaign),
+          cleanUtm(body.utmContent), cleanUtm(body.utmTerm));
+      return json(res, 201, { ok: true, id });
+    }
+
     if (req.method === 'GET' && path === '/api/intensive-bookings') {
       if (!needsRole(req, res, ['curator'])) return;
-      return json(res, 200, db.prepare(`SELECT id, city, name, created_at AS createdAt
-        FROM intensive_bookings ORDER BY created_at DESC`).all());
+      return json(res, 200, db.prepare(`SELECT id, city, name, created_at AS createdAt, child_age AS childAge, phone,
+        utm_source AS utmSource, utm_medium AS utmMedium, utm_campaign AS utmCampaign,
+        utm_content AS utmContent, utm_term AS utmTerm FROM intensive_bookings ORDER BY created_at DESC`).all());
     }
 
     // Презентация и инструкция «Радар»: только файлы из папки guide (страница и картинки), без выхода за её пределы.
